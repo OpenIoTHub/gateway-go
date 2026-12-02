@@ -37,7 +37,7 @@ func ipv6ClientTask() {
 		if err != nil {
 			log.Println("ipv6 msg.WriteMsg" + err.Error())
 			ipv6conn.Close()
-			return
+			continue
 		}
 		//创建session，session handle
 		yamuxConfig := yamux.DefaultConfig()
@@ -45,7 +45,7 @@ func ipv6ClientTask() {
 		session, err := yamux.Server(ipv6conn, yamuxConfig)
 		if err != nil {
 			ipv6conn.Close()
-			return
+			continue
 		}
 		log.Printf("ipv6 p2p client HandleSession")
 		go handle.HandleSession(session, "")

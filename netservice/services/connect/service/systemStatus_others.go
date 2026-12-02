@@ -18,6 +18,7 @@ import (
 )
 
 func GetSystemStatus(stream net.Conn, service *models.NewService) error {
+	defer stream.Close()
 	statMap := make(map[string]interface{})
 	// 获取主机相关信息
 	hostInfo, _ := host.Info()

@@ -11,11 +11,13 @@ import (
 func ListenMulticastUDP(stream net.Conn, service *models.NewService) error {
 	host, port, err := net.SplitHostPort(service.Config)
 	if err != nil {
+		stream.Close()
 		return err
 	}
 	portInt, err := strconv.Atoi(port)
 	if err != nil {
 		log.Println(err.Error())
+		stream.Close()
 		return err
 	}
 	l, err := net.ListenMulticastUDP("udp4", nil, &net.UDPAddr{
@@ -24,6 +26,7 @@ func ListenMulticastUDP(stream net.Conn, service *models.NewService) error {
 	})
 	if err != nil {
 		log.Println(err.Error())
+		stream.Close()
 		return err
 	}
 

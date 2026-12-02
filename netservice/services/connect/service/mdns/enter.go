@@ -56,12 +56,13 @@ func (mc *MdnsCtrl) startZeroconfFind() (err error) {
 
 		//TODO 发现时间
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
-		defer cancel()
 		err = resolver.Browse(ctx, mdnsFindTypes, "local", entries)
 		if err != nil {
+			cancel()
 			return err
 		}
 		<-ctx.Done()
+		cancel()
 		//close(entries)
 
 		for key, _ := range mc.serviceTypeList {

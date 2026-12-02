@@ -16,6 +16,7 @@ import (
 //}
 
 func JoinSSH(stream net.Conn, remoteIP string, remotePort int, userName, passWord string) (err error) {
+	defer stream.Close()
 	client, err := ssh.Dial("tcp", net.JoinHostPort(remoteIP, strconv.Itoa(remotePort)), &ssh.ClientConfig{
 		User:            userName,
 		Auth:            []ssh.AuthMethod{ssh.Password(passWord)},
@@ -24,6 +25,7 @@ func JoinSSH(stream net.Conn, remoteIP string, remotePort int, userName, passWor
 	if err != nil {
 		return err
 	}
+	defer client.Close()
 	session, err := client.NewSession()
 	if err != nil {
 		return err

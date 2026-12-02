@@ -14,6 +14,7 @@ import (
 )
 
 func (mc *MdnsCtrl) FindAllmDNS(stream net.Conn, service *models.NewService) error {
+	defer stream.Close()
 	//decode json
 	var config *models.FindmDNS
 	var rst = make([]*models.MDNSResult, 0)
@@ -28,7 +29,9 @@ func (mc *MdnsCtrl) FindAllmDNS(stream net.Conn, service *models.NewService) err
 		log.Println("zeroconf.NewResolver:" + err.Error())
 	} else {
 		entries := make(chan *zeroconf.ServiceEntry)
+		browsed := make(chan struct{})
 		go func(results <-chan *zeroconf.ServiceEntry) {
+			defer close(browsed)
 			for entry := range results {
 				//log.Println("entry:", entry)
 				//TODO 去掉记录中ip不是本网段的ip
@@ -55,6 +58,7 @@ func (mc *MdnsCtrl) FindAllmDNS(stream net.Conn, service *models.NewService) err
 			return err
 		}
 		<-ctx.Done()
+		<-browsed
 	}
 	registeredServices := register.GetRegisteredServices()
 	//发现_services._dns-sd._udp类型的时候添加所有手动注册的类型

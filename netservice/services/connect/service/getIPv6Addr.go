@@ -15,6 +15,7 @@ import (
 // GetIPv6Addr 传过来一个ipv6Addr+port返回一个ipv6Addr+port，传过来的ipv6Addr+port用于这边通过channel通知连接，
 // 访问端获取的ipv6Addr+port用于先校验连通性再有连接需求的时候使用连接
 func GetIPv6Addr(stream net.Conn, service *models.NewService) error {
+	defer stream.Close()
 	//从service读取访问者监听ipv6端口号，这里将ipv6地址+port通过chan发送到任务创建连接并处理请求
 	var remoteIpv6ServerConfig models2.Ipv6ClientHandleTask
 	err := json.Unmarshal([]byte(service.Config), &remoteIpv6ServerConfig)

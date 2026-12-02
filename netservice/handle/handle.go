@@ -39,47 +39,55 @@ func HandleStream(stream net.Conn, tokenStr string) {
 		log.Printf("处理TCP连接: %s:%d", m.TargetIP, m.TargetPort)
 		if err := connect.JoinTCP(stream, m.TargetIP, m.TargetPort); err != nil {
 			log.Printf("TCP连接失败: %v", err)
+			stream.Close()
 			return
 		}
 	case *models.ConnectSTCP:
 		log.Printf("处理STCP连接: %s:%d", m.TargetIP, m.TargetPort)
 		if err := connect.JoinSTCP(stream, m.TargetIP, m.TargetPort); err != nil {
 			log.Printf("STCP连接失败: %v", err)
+			stream.Close()
 			return
 		}
 	case *models.ConnectUDP:
 		log.Printf("处理UDP连接: %s:%d", m.TargetIP, m.TargetPort)
 		if err := connect.JoinUDP(stream, m.TargetIP, m.TargetPort); err != nil {
 			log.Printf("UDP连接失败: %v", err)
+			stream.Close()
 			return
 		}
 	case *models.ConnectSerialPort:
 		log.Printf("处理串口连接")
 		if err := connect.JoinSerialPort(stream, m); err != nil {
 			log.Printf("串口连接失败: %v", err)
+			stream.Close()
 			return
 		}
 	case *models.ConnectWs:
 		log.Printf("处理WebSocket连接: %s", m.TargetUrl)
 		if err := connect.JoinWs(stream, m.TargetUrl, m.Protocol, m.Origin); err != nil {
 			log.Printf("WebSocket连接失败: %v", err)
+			stream.Close()
 			return
 		}
 	case *models.ConnectWss:
 		log.Printf("处理WebSocket Secure连接: %s", m.TargetUrl)
 		if err := connect.JoinWss(stream, m.TargetUrl, m.Protocol, m.Origin); err != nil {
 			log.Printf("WebSocket Secure连接失败: %v", err)
+			stream.Close()
 			return
 		}
 	case *models.ConnectSSH:
 		log.Printf("处理SSH连接: %s:%d", m.TargetIP, m.TargetPort)
 		if err := connect.JoinSSH(stream, m.TargetIP, m.TargetPort, m.UserName, m.PassWord); err != nil {
 			log.Printf("SSH连接失败: %v", err)
+			stream.Close()
 			return
 		}
 	case *models.NewService:
 		if err := service.ServiceHdl(stream, m); err != nil {
 			log.Printf("处理新服务失败: %v", err)
+			stream.Close()
 			return
 		}
 	case *models.NewSubSession:
@@ -118,6 +126,7 @@ func HandleStream(stream net.Conn, tokenStr string) {
 				if listener != nil {
 					listener.Close()
 				}
+				stream.Close()
 				log.Printf("创建P2P服务器会话失败: %v", err)
 				return
 			}
@@ -141,6 +150,7 @@ func HandleStream(stream net.Conn, tokenStr string) {
 				if listener != nil {
 					listener.Close()
 				}
+				stream.Close()
 				log.Printf("创建P2P客户端会话失败: %v", err)
 				return
 			}

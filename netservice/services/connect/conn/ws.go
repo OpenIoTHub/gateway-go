@@ -9,6 +9,7 @@ import (
 func JoinWs(stream net.Conn, url, prot, orig string) error {
 	ws, err := websocket.Dial(url, prot, orig)
 	if err != nil {
+		stream.Close()
 		return err
 	}
 	go io.Join(stream, ws)
@@ -18,6 +19,7 @@ func JoinWs(stream net.Conn, url, prot, orig string) error {
 func JoinWss(stream net.Conn, url, prot, orig string) error {
 	ws, err := websocket.Dial(url, prot, orig)
 	if err != nil {
+		stream.Close()
 		return err
 	}
 	go io.Join(stream, ws)

@@ -12,6 +12,7 @@ import (
 )
 
 func GetSystemStatus(stream net.Conn, service *models.NewService) error {
+	defer stream.Close()
 	statMap := make(map[string]interface{})
 	statMap["code"] = 1
 	statMap["message"] = "failed"

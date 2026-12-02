@@ -12,6 +12,7 @@ import (
 func JoinTCP(stream net.Conn, ip string, port int) error {
 	c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), time.Second*30)
 	if err != nil {
+		stream.Close()
 		return err
 	}
 	go io.Join(stream, c)
@@ -21,6 +22,7 @@ func JoinTCP(stream net.Conn, ip string, port int) error {
 func JoinSTCP(stream net.Conn, ip string, port int) error {
 	c, err := tls.Dial("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), nil)
 	if err != nil {
+		stream.Close()
 		return err
 	}
 	go io.Join(stream, c)

@@ -2,72 +2,64 @@ package service
 
 import (
 	"encoding/json"
-	"github.com/OpenIoTHub/utils/v2/models"
-	"github.com/OpenIoTHub/utils/v2/msg"
 	"log"
 	"net"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/OpenIoTHub/utils/v2/models"
+	"github.com/OpenIoTHub/utils/v2/msg"
 )
 
-func loop(startport, endport int, inport chan int) {
-	for i := startport; i <= endport; i++ {
-		inport <- i
-	}
-}
+const scanWorkers = 32
 
-func scanner(inport, outport, out chan int, ip net.IP, endport int) {
-	for {
-		in := <-inport
-		tcpaddr := &net.TCPAddr{IP: ip, Port: in}
-		conn, err := net.DialTCP("tcp", nil, tcpaddr)
-		if err != nil {
-			outport <- 0
-		} else {
-			outport <- in
-			conn.Close()
-		}
-		if in == endport {
-			out <- in
-		}
-	}
-}
-
+// ScanPort 并发探测一段 TCP 端口，返回开放端口的 JSON 数组。
+// 旧实现在 default 分支里无限启动 scanner，扫完后协程堵在无缓冲通道上，调用方永远等不到结果。
 func ScanPort(stream net.Conn, service *models.NewService) error {
-	//decode json
-	var config *models.ScanPort
-	//var rst *models.ScanPortResult
-	err := json.Unmarshal([]byte(service.Config), &config)
-	if err != nil {
+	defer stream.Close()
+	var config models.ScanPort
+	if err := json.Unmarshal([]byte(service.Config), &config); err != nil {
 		return err
 	}
-	inport := make(chan int)
-	outport := make(chan int)
-	out := make(chan int)
-	collect := []int{}
-	go loop(config.StartPort, config.EndPort, inport)
-	for {
-		needBreak := false
-		select {
-		case <-out:
-			//log.Println(collect)
-			needBreak = true
-		default:
-			ip := net.ParseIP(config.Host)
-			go scanner(inport, outport, out, ip, config.EndPort)
-			port := <-outport
-			if port != 0 {
-				collect = append(collect, port)
-			}
-		}
-		if needBreak {
-			break
-		}
+	if config.EndPort < config.StartPort || config.StartPort < 1 || config.EndPort > 65535 {
+		return msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "invalid port range", Result: "[]"})
 	}
-	rstByte, err := json.Marshal(&collect)
+
+	ports := make(chan int)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	open := make([]int, 0)
+	host := config.Host
+	for i := 0; i < scanWorkers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for port := range ports {
+				conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), time.Second)
+				if err != nil {
+					continue
+				}
+				conn.Close()
+				mu.Lock()
+				open = append(open, port)
+				mu.Unlock()
+			}
+		}()
+	}
+	for port := config.StartPort; port <= config.EndPort; port++ {
+		ports <- port
+	}
+	close(ports)
+	wg.Wait()
+	sort.Ints(open)
+
+	rstByte, err := json.Marshal(&open)
 	if err != nil {
 		log.Println(err.Error())
 		return err
 	}
-	//log.Println(string(rstByte))
 	err = msg.WriteMsg(stream, &models.JsonResponse{Code: 0, Msg: "Success", Result: string(rstByte)})
 	if err != nil {
 		log.Println("写消息错误：")

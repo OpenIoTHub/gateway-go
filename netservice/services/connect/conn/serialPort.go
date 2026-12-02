@@ -13,6 +13,7 @@ func JoinSerialPort(stream net.Conn, m *models.ConnectSerialPort) error {
 	conn, err := serial.Open(options)
 	if err != nil {
 		log.Println(err.Error())
+		stream.Close()
 		return err
 	}
 	go io.Join(stream, conn)
