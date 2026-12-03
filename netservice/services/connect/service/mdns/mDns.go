@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/OpenIoTHub/gateway-go/v2/register"
@@ -16,6 +17,9 @@ import (
 
 // serviceTypeEnumeration 是 DNS-SD 里"列出所有服务类型"用的元查询。
 const serviceTypeEnumeration = "_services._dns-sd._udp"
+
+// browseMu 让同一时刻只有一次浏览：多个 resolver 同时在 5353 上收发会互相干扰。
+var browseMu sync.Mutex
 
 // FindAllmDNS 浏览 config.Service，等 config.Second×250ms 后把结果连同手动注册的服务一起返回。
 func FindAllmDNS(stream net.Conn, service *models.NewService) error {
@@ -65,6 +69,8 @@ func FindAllmDNS(stream net.Conn, service *models.NewService) error {
 // browse 做一次限时的 mDNS 浏览。本机没有可用的组播网卡时返回空结果而不是错误，
 // 这样手动注册的服务仍然能返回给访问端。
 func browse(config models.FindmDNS) ([]*models.MDNSResult, error) {
+	browseMu.Lock()
+	defer browseMu.Unlock()
 	rst := make([]*models.MDNSResult, 0)
 	resolver, err := zeroconf.NewResolver(nil)
 	if err != nil {

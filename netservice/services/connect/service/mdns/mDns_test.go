@@ -68,6 +68,33 @@ func TestFindIncludesRegisteredServices(t *testing.T) {
 	}
 }
 
+// 已有浏览在进行时，新的请求要等它结束才开始浏览。
+func TestFindWaitsForRunningBrowse(t *testing.T) {
+	browseMu.Lock()
+	cfg, _ := json.Marshal(models.FindmDNS{Service: "_mdnstest._tcp", Domain: "local", Second: 0})
+	local, remote := net.Pipe()
+	defer local.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- FindAllmDNS(remote, &models.NewService{Type: "mDNSFind", Config: string(cfg)})
+	}()
+	select {
+	case err := <-done:
+		browseMu.Unlock()
+		t.Fatalf("持锁期间请求就结束了: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	browseMu.Unlock()
+
+	_ = local.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := msg.ReadMsg(local); err != nil {
+		t.Skipf("mDNS 浏览不可用: read=%v find=%v", err, <-done)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // 配置是 JSON null 时旧实现解到空指针上再解引用，直接 panic。
 func TestFindRejectsBadConfigWithoutPanic(t *testing.T) {
 	for _, cfg := range []string{"", "not json"} {
