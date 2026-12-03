@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 
 	"github.com/OpenIoTHub/gateway-go/v2/config"
+	"github.com/OpenIoTHub/gateway-go/v2/info"
 	"github.com/OpenIoTHub/gateway-go/v2/register"
 	"github.com/OpenIoTHub/gateway-go/v2/services"
 	"github.com/gin-gonic/gin"
@@ -13,6 +15,11 @@ import (
 )
 
 func startHTTP() {
+	defer func() {
+		if err := recover(); err != nil {
+			log.Printf("HTTP 服务 panic: %+v", err)
+		}
+	}()
 	port := config.ConfigMode.HttpServicePort
 	register.RegisterService("localhost-gateway-go",
 		"_http._tcp",
@@ -22,12 +29,17 @@ func startHTTP() {
 		[]string{
 			"name=gateway-go",
 			fmt.Sprintf("id=gateway-go@%s", uuid.Must(uuid.NewV4()).String()),
-			"home-page=https://github.com/OpenIoTHub/gateway-go",
+			"home-page=" + info.Repository,
 		},
 		0,
 		[]net.IP{net.ParseIP("127.0.0.1")},
 		[]net.IP{},
 	)
+	// 独立运行且没有显式指定 GIN_MODE 时用 release 模式：debug 模式每次启动都往标准输出打一屏路由和告警。
+	// 作为库嵌入时不动这个全局开关，它属于宿主 App
+	if !IsLibrary && os.Getenv(gin.EnvGinMode) == "" {
+		gin.SetMode(gin.ReleaseMode)
+	}
 	r := gin.Default()
 	r.GET("/", services.GatewayManager.IndexHandler)
 	r.GET("/DisplayQrHandler", services.GatewayManager.DisplayQrHandler)

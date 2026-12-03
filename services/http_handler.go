@@ -65,6 +65,12 @@ func (gm *GatewayCtl) DisplayQrHandler(c *gin.Context) {
 		c.Data(200, "text/plain", []byte(err.Error()))
 		return
 	}
-	c.Header("ContentType", "image/png")
-	qrCode.Write(300, c.Writer)
+	png, err := qrCode.PNG(300)
+	if err != nil {
+		c.Data(200, "text/plain", []byte(err.Error()))
+		return
+	}
+	// 登录的服务器可能变化，二维码不要被浏览器缓存
+	c.Header("Cache-Control", "no-store")
+	c.Data(200, "image/png", png)
 }

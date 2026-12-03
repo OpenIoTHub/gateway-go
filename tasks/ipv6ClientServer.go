@@ -3,53 +3,63 @@ package tasks
 import (
 	"log"
 	"net"
+	"strconv"
 	"time"
 
 	"github.com/OpenIoTHub/gateway-go/v2/chans"
 	"github.com/OpenIoTHub/gateway-go/v2/config"
+	"github.com/OpenIoTHub/gateway-go/v2/models"
 	"github.com/OpenIoTHub/gateway-go/v2/netservice/handle"
 	utilsmodels "github.com/OpenIoTHub/utils/v2/models"
 	"github.com/OpenIoTHub/utils/v2/msg"
 	"github.com/libp2p/go-yamux"
 )
 
-// Ipv6ClientTask 接收配置创建新的Client handle
+const (
+	// 回连访问端的 IPv6 地址多半被对方的防火墙挡着，不通是常态，不要等系统的 TCP 超时
+	ipv6DialTimeout = 5 * time.Second
+	// 直连进来的连接必须在这段时间内发来第一条消息
+	ipv6HelloTimeout = 10 * time.Second
+)
+
+// ipv6ClientTask 接收访问端的 IPv6 监听地址，主动连过去。
+// 每个地址一个协程：连不通的地址不能挡住后面的任务。
 func ipv6ClientTask() {
-	//	主动连接访问者的APP
-	for remoteIpv6Server := range chans.ClientTaskChan {
-		log.Println("====获取到任务")
-		ip := remoteIpv6Server.Ipv6AddrIp
-		port := remoteIpv6Server.Ipv6AddrPort
-		//runId := remoteIpv6Server.RunId
-		//	使用配置创建连接，并且发送带RunId的凭证给访问者
-		ipv6conn, err := net.DialTCP("tcp", nil, &net.TCPAddr{
-			IP:   net.ParseIP(ip),
-			Port: port,
-		})
-		if err != nil {
-			log.Println("ipv6 net.DialTCP" + err.Error())
-			continue
-		}
-		log.Println("ipv6 net.DialTCP connected:" + remoteIpv6Server.Ipv6AddrIp)
-		//TODO 发送凭证
-		runIdMsg := &utilsmodels.JsonResponse{}
-		err = msg.WriteMsg(ipv6conn, runIdMsg)
-		if err != nil {
-			log.Println("ipv6 msg.WriteMsg" + err.Error())
-			ipv6conn.Close()
-			continue
-		}
-		//创建session，session handle
-		yamuxConfig := yamux.DefaultConfig()
-		//remoteIpv6Server.EnableKeepAlive = false
-		session, err := yamux.Server(ipv6conn, yamuxConfig)
-		if err != nil {
-			ipv6conn.Close()
-			continue
-		}
-		log.Printf("ipv6 p2p client HandleSession")
-		go handle.HandleSession(session, "")
+	for task := range chans.ClientTaskChan {
+		go ipv6Dial(task)
 	}
+}
+
+func ipv6Dial(task models.Ipv6ClientHandleTask) {
+	defer func() {
+		if err := recover(); err != nil {
+			log.Printf("panic ipv6Dial: %+v", err)
+		}
+	}()
+	// 访问端没有公网 IPv6 时地址是空的。空地址会被当成本机，绝不能去连
+	ip := net.ParseIP(task.Ipv6AddrIp)
+	if ip == nil || ip.To4() != nil || task.Ipv6AddrPort <= 0 || task.Ipv6AddrPort > 65535 {
+		return
+	}
+	addr := net.JoinHostPort(ip.String(), strconv.Itoa(task.Ipv6AddrPort))
+	conn, err := net.DialTimeout("tcp6", addr, ipv6DialTimeout)
+	if err != nil {
+		log.Println("ipv6 dial: " + err.Error())
+		return
+	}
+	log.Println("ipv6 connected: " + addr)
+	//TODO 发送凭证
+	if err := msg.WriteMsg(conn, &utilsmodels.JsonResponse{}); err != nil {
+		log.Println("ipv6 msg.WriteMsg: " + err.Error())
+		conn.Close()
+		return
+	}
+	session, err := yamux.Server(conn, yamux.DefaultConfig())
+	if err != nil {
+		conn.Close()
+		return
+	}
+	handle.HandleSession(session, "")
 }
 
 func ipv6ServerTask() {
@@ -60,7 +70,7 @@ func ipv6ServerTask() {
 	}
 	listenerPort := listener.Addr().(*net.TCPAddr).Port
 	log.Println("ipv6 server listening on", listenerPort)
-	config.Ipv6ListenTcpHandlePort = listenerPort
+	config.SetIPv6ListenPort(listenerPort)
 	//接受验证连通性，接受连接和服务请求
 	for {
 		conn, err := listener.AcceptTCP()
@@ -69,27 +79,30 @@ func ipv6ServerTask() {
 			continue
 		}
 		log.Println("ipv6 server handle conn", conn.RemoteAddr().String())
-		//	验证token，回复
 		go ipv6ClientHandle(conn)
 	}
 }
 
 func ipv6ClientHandle(conn net.Conn) {
-	rawMsg, err := msg.ReadMsg(conn)
-	if err != nil {
-		log.Println(err.Error() + "从stream读取数据错误")
+	defer func() {
+		if err := recover(); err != nil {
+			log.Printf("panic ipv6ClientHandle: %+v", err)
+			conn.Close()
+		}
+	}()
+	// TODO 验证token,RunId：目前协议里这条消息不带凭据，只能读掉
+	_ = conn.SetReadDeadline(time.Now().Add(ipv6HelloTimeout))
+	if _, err := msg.ReadMsg(conn); err != nil {
+		log.Println("ipv6 server 读取首条消息错误: " + err.Error())
 		conn.Close()
 		return
 	}
-	// TODO 验证token,RunId
-	_ = rawMsg
-	// Token为空
+	_ = conn.SetReadDeadline(time.Time{})
 	session, err := yamux.Server(conn, yamux.DefaultConfig())
 	if err != nil {
 		conn.Close()
 		return
 	}
 	log.Println("ipv6 server handle session", conn.RemoteAddr().String())
-	//TODO token!!!!
-	go handle.HandleSession(session, "")
+	handle.HandleSession(session, "")
 }

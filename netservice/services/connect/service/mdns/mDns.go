@@ -1,3 +1,4 @@
+// Package mdns 实现 NewService{Type:"mDNSFind"}：在网关所在局域网里做一次 mDNS 浏览。
 package mdns
 
 import (
@@ -13,85 +14,40 @@ import (
 	"github.com/grandcat/zeroconf"
 )
 
-func (mc *MdnsCtrl) FindAllmDNS(stream net.Conn, service *models.NewService) error {
+// serviceTypeEnumeration 是 DNS-SD 里"列出所有服务类型"用的元查询。
+const serviceTypeEnumeration = "_services._dns-sd._udp"
+
+// FindAllmDNS 浏览 config.Service，等 config.Second×250ms 后把结果连同手动注册的服务一起返回。
+func FindAllmDNS(stream net.Conn, service *models.NewService) error {
 	defer stream.Close()
-	//decode json
-	var config *models.FindmDNS
-	var rst = make([]*models.MDNSResult, 0)
-	err := json.Unmarshal([]byte(service.Config), &config)
-	if err != nil {
+	var config models.FindmDNS
+	if err := json.Unmarshal([]byte(service.Config), &config); err != nil {
 		log.Println("json.Unmarshal([]byte(service.Config), &config):" + err.Error())
 		return err
 	}
 
-	resolver, err := zeroconf.NewResolver(nil)
+	rst, err := browse(config)
 	if err != nil {
-		log.Println("zeroconf.NewResolver:" + err.Error())
-	} else {
-		entries := make(chan *zeroconf.ServiceEntry)
-		browsed := make(chan struct{})
-		go func(results <-chan *zeroconf.ServiceEntry) {
-			defer close(browsed)
-			for entry := range results {
-				//log.Println("entry:", entry)
-				//TODO 去掉记录中ip不是本网段的ip
-				rst = append(rst, &models.MDNSResult{
-					Instance: entry.Instance,
-					Service:  entry.Service,
-					Domain:   entry.Domain,
-					HostName: entry.HostName,
-					Port:     entry.Port,
-					Text:     entry.Text,
-					TTL:      entry.TTL,
-					AddrIPv4: entry.AddrIPv4,
-					AddrIPv6: entry.AddrIPv6,
-				})
-			}
-		}(entries)
-		//TODO 发现时间
-		timeOut := time.Millisecond * time.Duration(config.Second) * 250
-		ctx, cancel := context.WithTimeout(context.Background(), timeOut)
-		defer cancel()
-		err = resolver.Browse(ctx, config.Service, config.Domain, entries)
-		if err != nil {
-			log.Println("resolver.Browse:" + err.Error())
-			return err
-		}
-		<-ctx.Done()
-		<-browsed
+		return err
 	}
 	registeredServices := register.GetRegisteredServices()
-	//发现_services._dns-sd._udp类型的时候添加所有手动注册的类型
-	if config.Service == "_services._dns-sd._udp" {
-		registeredType := make([]string, 0)
-	Loop1:
-		for _, registeredService := range registeredServices {
-			for _, item := range registeredType {
-				if item == registeredService.Service {
-					continue Loop1
-				}
+	if config.Service == serviceTypeEnumeration {
+		//发现_services._dns-sd._udp类型的时候添加所有手动注册的类型
+		seen := make(map[string]bool)
+		for _, registered := range registeredServices {
+			if seen[registered.Service] {
+				continue
 			}
-			//log.Println("ADD Registered service: ", registeredService.Service)
+			seen[registered.Service] = true
 			rst = append(rst, &models.MDNSResult{
-				Instance: registeredService.Service + ".local",
-				Service:  "_services._dns-sd._udp",
+				Instance: registered.Service + ".local",
+				Service:  serviceTypeEnumeration,
 				Domain:   "local",
 			})
-			registeredType = append(registeredType, registeredService.Service)
 		}
 	} else {
-		for _, registeredService := range registeredServices {
-			rst = append(rst, &models.MDNSResult{
-				Instance: registeredService.Instance,
-				Service:  registeredService.Service,
-				Domain:   registeredService.Domain,
-				HostName: registeredService.HostName,
-				Port:     registeredService.Port,
-				Text:     registeredService.Text,
-				TTL:      registeredService.TTL,
-				AddrIPv4: registeredService.AddrIPv4,
-				AddrIPv6: registeredService.AddrIPv6,
-			})
+		for i := range registeredServices {
+			rst = append(rst, &registeredServices[i])
 		}
 	}
 	rstByte, err := json.Marshal(&rst)
@@ -99,14 +55,51 @@ func (mc *MdnsCtrl) FindAllmDNS(stream net.Conn, service *models.NewService) err
 		log.Println(err.Error())
 		return err
 	}
-	//log.Println("mdns rstByte:", string(rstByte))
 	err = msg.WriteMsg(stream, &models.JsonResponse{Code: 0, Msg: "Success", Result: string(rstByte)})
 	if err != nil {
-		log.Println("写消息错误：")
-		log.Println(err.Error())
+		log.Println("写消息错误：" + err.Error())
 	}
-	//content, _ := json.Marshal(&models.JsonResponse{Code: 0, Msg: "Success", Result: string(rstByte)})
-	//log.Println("content:", string(content))
-	//stream.Close()
 	return err
+}
+
+// browse 做一次限时的 mDNS 浏览。本机没有可用的组播网卡时返回空结果而不是错误，
+// 这样手动注册的服务仍然能返回给访问端。
+func browse(config models.FindmDNS) ([]*models.MDNSResult, error) {
+	rst := make([]*models.MDNSResult, 0)
+	resolver, err := zeroconf.NewResolver(nil)
+	if err != nil {
+		log.Println("zeroconf.NewResolver:" + err.Error())
+		return rst, nil
+	}
+	entries := make(chan *zeroconf.ServiceEntry)
+	browsed := make(chan struct{})
+	go func() {
+		defer close(browsed)
+		for entry := range entries {
+			//TODO 去掉记录中ip不是本网段的ip
+			rst = append(rst, &models.MDNSResult{
+				Instance: entry.Instance,
+				Service:  entry.Service,
+				Domain:   entry.Domain,
+				HostName: entry.HostName,
+				Port:     entry.Port,
+				Text:     entry.Text,
+				TTL:      entry.TTL,
+				AddrIPv4: entry.AddrIPv4,
+				AddrIPv6: entry.AddrIPv6,
+			})
+		}
+	}()
+	//TODO 发现时间
+	timeOut := time.Millisecond * time.Duration(config.Second) * 250
+	ctx, cancel := context.WithTimeout(context.Background(), timeOut)
+	defer cancel()
+	if err := resolver.Browse(ctx, config.Service, config.Domain, entries); err != nil {
+		log.Println("resolver.Browse:" + err.Error())
+		return nil, err
+	}
+	<-ctx.Done()
+	// zeroconf 在 ctx 结束后关闭 entries；等收集协程读完，rst 才不会再被写
+	<-browsed
+	return rst, nil
 }

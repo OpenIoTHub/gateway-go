@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
+	"strconv"
 
 	"github.com/OpenIoTHub/gateway-go/v2/config"
 	"github.com/OpenIoTHub/gateway-go/v2/services"
@@ -15,7 +17,24 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+// GRpcPort 是本地 gRPC（GatewayLoginManager）的监听端口，也是 mDNS 里广播的端口。
+// 可以用环境变量 GatewayGrpcPort 改掉（同一台机器上跑多个网关时用），与其他实现的网关一致。
 var GRpcPort = 55443
+
+const grpcPortEnv = "GatewayGrpcPort"
+
+func grpcPort() int {
+	value := os.Getenv(grpcPortEnv)
+	if value == "" {
+		return GRpcPort
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port <= 0 || port > 65535 {
+		log.Printf("忽略无效的 %s=%q", grpcPortEnv, value)
+		return GRpcPort
+	}
+	return port
+}
 
 type LoginManager struct {
 	pb.UnimplementedGatewayLoginManagerServer
@@ -25,14 +44,15 @@ func startGRPC() {
 	s := grpc.NewServer()
 	pb.RegisterGatewayLoginManagerServer(s, &LoginManager{})
 
-	lis, err := net.Listen("tcp", fmt.Sprintf("%s:%d", config.GRpcAddr, GRpcPort))
+	port := grpcPort()
+	lis, err := net.Listen("tcp", fmt.Sprintf("%s:%d", config.GRpcAddr, port))
 	if err != nil {
 		log.Printf("gRPC 监听失败: %v", err)
 		return
 	}
-	log.Printf("Grpc 监听端口: %d\n", GRpcPort)
+	log.Printf("Grpc 监听端口: %d\n", port)
 	reflection.Register(s)
-	go registerGatewayMDNS(GRpcPort)
+	go registerGatewayMDNS(port)
 	if err := s.Serve(lis); err != nil {
 		log.Printf("gRPC 服务失败: %v", err)
 	}
@@ -70,8 +90,7 @@ func (lm *LoginManager) LoginServerByToken(ctx context.Context, in *pb.Token) (*
 			LoginStatus: services.GatewayManager.Loged(),
 		}, nil
 	}
-	config.ConfigMode.LoginWithTokenMap[tokenModel.RunId] = in.Value
-	if err := config.WriteConfigFile(config.ConfigMode, config.ConfigFilePath); err != nil {
+	if err := config.SetToken(tokenModel.RunId, in.Value); err != nil {
 		log.Printf("保存配置文件失败: %v", err)
 	}
 	return &pb.LoginResponse{
@@ -80,5 +99,3 @@ func (lm *LoginManager) LoginServerByToken(ctx context.Context, in *pb.Token) (*
 		LoginStatus: services.GatewayManager.Loged(),
 	}, nil
 }
-
-func (lm *LoginManager) testEmbeddedByValue() {}

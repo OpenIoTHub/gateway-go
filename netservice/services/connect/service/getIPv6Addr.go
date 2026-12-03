@@ -2,14 +2,17 @@ package service
 
 import (
 	"encoding/json"
+	"log"
+	"net"
+	"sync"
+	"time"
+
 	"github.com/OpenIoTHub/gateway-go/v2/chans"
 	"github.com/OpenIoTHub/gateway-go/v2/config"
 	models2 "github.com/OpenIoTHub/gateway-go/v2/models"
 	"github.com/OpenIoTHub/getip/v2/iputils"
 	"github.com/OpenIoTHub/utils/v2/models"
 	"github.com/OpenIoTHub/utils/v2/msg"
-	"log"
-	"net"
 )
 
 // GetIPv6Addr 传过来一个ipv6Addr+port返回一个ipv6Addr+port，传过来的ipv6Addr+port用于这边通过channel通知连接，
@@ -23,24 +26,59 @@ func GetIPv6Addr(stream net.Conn, service *models.NewService) error {
 		log.Println("json.Unmarshal([]byte(service.Config), &config):" + err.Error())
 		return err
 	}
-	chans.ClientTaskChan <- remoteIpv6ServerConfig
-	// 获取ipv6公网地址，可能为空字符串代表没有或者没获取到
-	var ipv6Addr = iputils.GetMyPublicIpv6()
-	ipv6Info := models2.Ipv6ClientHandleTask{}
+	// 回连只是锦上添花，任务队列满了就放弃这一次，不能让应答卡在这里
+	select {
+	case chans.ClientTaskChan <- remoteIpv6ServerConfig:
+	default:
+		log.Println("IPv6 回连任务过多，忽略本次请求")
+	}
 	//访问者只要保存提供服务的ipv6地址+端口，有连接请求时创建连接
-	ipv6Info.Ipv6AddrIp = ipv6Addr
-	ipv6Info.Ipv6AddrPort = config.Ipv6ListenTcpHandlePort
+	ipv6Info := models2.Ipv6ClientHandleTask{
+		// 公网ipv6地址，可能为空字符串代表没有或者没获取到
+		Ipv6AddrIp:   publicIPv6(),
+		Ipv6AddrPort: config.IPv6ListenPort(),
+	}
 	rstByte, err := json.Marshal(ipv6Info)
 	if err != nil {
-		log.Println("json.Marshal(ipv6Map)：")
-		log.Println(err.Error())
+		log.Println("json.Marshal(ipv6Info)：" + err.Error())
 		return err
 	}
 	err = msg.WriteMsg(stream, &models.JsonResponse{Code: 0, Msg: "Success", Result: string(rstByte)})
 	if err != nil {
-		stream.Close()
-		log.Println("写消息错误：")
-		log.Println(err.Error())
+		log.Println("写消息错误：" + err.Error())
 	}
 	return err
+}
+
+const (
+	// 公网地址很少变，而查询要访问外网的地址回显服务；每个访问端会话建立时都会来问一次
+	publicIPv6TTL     = time.Minute
+	publicIPv6Timeout = 10 * time.Second
+)
+
+var publicIPv6Cache struct {
+	mu      sync.Mutex
+	addr    string
+	fetched time.Time
+}
+
+// publicIPv6 返回本机的公网 IPv6 地址，没有或查不到时为空串。
+func publicIPv6() string {
+	publicIPv6Cache.mu.Lock()
+	defer publicIPv6Cache.mu.Unlock()
+	if !publicIPv6Cache.fetched.IsZero() && time.Since(publicIPv6Cache.fetched) < publicIPv6TTL {
+		return publicIPv6Cache.addr
+	}
+	// iputils 的查询没有超时，这里限时等待；超时的那次查询在后台自行结束
+	result := make(chan string, 1)
+	go func() { result <- iputils.GetMyPublicIpv6() }()
+	addr := ""
+	select {
+	case addr = <-result:
+	case <-time.After(publicIPv6Timeout):
+		log.Println("查询公网 IPv6 地址超时")
+	}
+	publicIPv6Cache.addr = addr
+	publicIPv6Cache.fetched = time.Now()
+	return addr
 }

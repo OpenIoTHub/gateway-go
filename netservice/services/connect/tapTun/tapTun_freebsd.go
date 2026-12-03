@@ -1,6 +1,7 @@
 package tapTun
 
 import (
+	"errors"
 	"github.com/OpenIoTHub/utils/v2/models"
 	"net"
 )
@@ -11,5 +12,5 @@ func NewTun(stream net.Conn, service *models.NewService) error {
 }
 
 func NewTap(stream net.Conn, service *models.NewService) error {
-	return nil
+	return errors.New("tap/tun is not supported on freebsd")
 }

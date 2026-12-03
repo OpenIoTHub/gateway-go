@@ -17,12 +17,20 @@ const (
 	probeEvery   = 20 * time.Second
 )
 
+// stableAfter：会话至少维持这么久才算登录真的成功。
+// 服务器不认这个 token 时也会先接受连接再马上断开，这种情况要退避，否则就成了不停地重连。
+const stableAfter = 10 * time.Second
+
 // loginServer 建立到服务器的 yamux 会话。测试可以替换它。
 var loginServer = login.LoginServer
 
+// ServerSession 维持网关到一个服务器的登录：断线重连、探活、分发服务器发来的流。
 type ServerSession struct {
 	token      string
 	tokenModel *models.TokenClaims
+	// 下面两项在创建时取包级的默认值，测试可以在 start 之前改
+	login       func(token string) (*yamux.Session, error)
+	stableAfter time.Duration
 
 	mu      sync.Mutex
 	session *yamux.Session
@@ -46,10 +54,18 @@ func (ss *ServerSession) stop() {
 	}
 }
 
-func (ss *ServerSession) start() error {
-	ss.quit = make(chan struct{})
+func newServerSession(token string, tokenModel *models.TokenClaims) *ServerSession {
+	return &ServerSession{
+		token:       token,
+		tokenModel:  tokenModel,
+		login:       loginServer,
+		stableAfter: stableAfter,
+		quit:        make(chan struct{}),
+	}
+}
+
+func (ss *ServerSession) start() {
 	go ss.run()
-	return nil
 }
 
 func (ss *ServerSession) isStopped() bool {
@@ -83,14 +99,24 @@ func (ss *ServerSession) release(sess *yamux.Session) {
 	_ = sess.Close()
 }
 
+func nextBackoff(d time.Duration) time.Duration {
+	d *= 2
+	if d > reconnectMax {
+		d = reconnectMax
+	}
+	return d
+}
+
 func (ss *ServerSession) run() {
+	// backoff 用于登录失败，flapBackoff 用于登录后很快就断开；各自在对应的成功之后复位
 	backoff := reconnectMin
+	flapBackoff := reconnectMin
 	for {
 		if ss.isStopped() {
 			return
 		}
 		log.Printf("开始(重新)连接: %s @ %s", ss.tokenModel.RunId, ss.tokenModel.Host)
-		sess, err := loginServer(ss.token)
+		sess, err := ss.login(ss.token)
 		if ss.isStopped() {
 			if sess != nil {
 				_ = sess.Close()
@@ -102,10 +128,7 @@ func (ss *ServerSession) run() {
 			if !ss.sleep(backoff) {
 				return
 			}
-			backoff *= 2
-			if backoff > reconnectMax {
-				backoff = reconnectMax
-			}
+			backoff = nextBackoff(backoff)
 			continue
 		}
 		backoff = reconnectMin
@@ -114,12 +137,26 @@ func (ss *ServerSession) run() {
 			return
 		}
 		log.Printf("login OK! (%s @ %s)", ss.tokenModel.RunId, ss.tokenModel.Host)
+		started := time.Now()
 		done := make(chan struct{})
 		go ss.probe(sess, done)
 		ss.serve(sess)
 		close(done)
-		log.Printf("会话断开，准备重连: %s @ %s", ss.tokenModel.RunId, ss.tokenModel.Host)
 		ss.release(sess)
+		if ss.isStopped() {
+			return
+		}
+		if time.Since(started) >= ss.stableAfter {
+			// 正常工作过的会话断了：立刻重连
+			log.Printf("会话断开，准备重连: %s @ %s", ss.tokenModel.RunId, ss.tokenModel.Host)
+			flapBackoff = reconnectMin
+			continue
+		}
+		log.Printf("会话建立后很快断开，%s 后重连: %s @ %s", flapBackoff, ss.tokenModel.RunId, ss.tokenModel.Host)
+		if !ss.sleep(flapBackoff) {
+			return
+		}
+		flapBackoff = nextBackoff(flapBackoff)
 	}
 }
 

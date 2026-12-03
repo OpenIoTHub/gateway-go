@@ -15,7 +15,7 @@ func ServiceHdl(stream net.Conn, service *models.NewService) error {
 	case "tun":
 		return tapTun.NewTun(stream, service)
 	case "mDNSFind":
-		return mdns.MdnsManager.FindAllmDNS(stream, service)
+		return mdns.FindAllmDNS(stream, service)
 	case "scanPort":
 		return ScanPort(stream, service)
 	case "ListenMulticastUDP":

@@ -1,16 +1,15 @@
 package conn
 
 import (
-	"github.com/OpenIoTHub/utils/v2/io"
+	"crypto/tls"
 	"net"
 	"strconv"
-	"time"
-	//"github.com/xtaci/smux"
-	"crypto/tls"
+
+	"github.com/OpenIoTHub/utils/v2/io"
 )
 
 func JoinTCP(stream net.Conn, ip string, port int) error {
-	c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), time.Second*30)
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), dialTimeout)
 	if err != nil {
 		stream.Close()
 		return err
@@ -20,7 +19,7 @@ func JoinTCP(stream net.Conn, ip string, port int) error {
 }
 
 func JoinSTCP(stream net.Conn, ip string, port int) error {
-	c, err := tls.Dial("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), nil)
+	c, err := tls.DialWithDialer(&net.Dialer{Timeout: dialTimeout}, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)), nil)
 	if err != nil {
 		stream.Close()
 		return err

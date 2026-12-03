@@ -21,7 +21,12 @@ func GetSystemStatus(stream net.Conn, service *models.NewService) error {
 	defer stream.Close()
 	statMap := make(map[string]interface{})
 	// 获取主机相关信息
+	// gopsutil 在取不到数据时返回 nil（权限不足、容器里缺少 /proc 的某些文件等），
+	// 这时对应的字段留空，不能让整个请求因为空指针而失败
 	hostInfo, _ := host.Info()
+	if hostInfo == nil {
+		hostInfo = &host.InfoStat{}
+	}
 	hostMap := make(map[string]interface{})
 	hostMap["uptime"] = hostInfo.Uptime                   //运行时间
 	hostMap["bootTime"] = hostInfo.BootTime               //启动时间
@@ -35,6 +40,9 @@ func GetSystemStatus(stream net.Conn, service *models.NewService) error {
 
 	// 获取内存信息
 	memInfo, _ := mem.VirtualMemory()
+	if memInfo == nil {
+		memInfo = &mem.VirtualMemoryStat{}
+	}
 	memMap := make(map[string]interface{})
 	memMap["total"] = memInfo.Total             //总内存
 	memMap["available"] = memInfo.Available     //可用内存
@@ -78,6 +86,10 @@ func GetSystemStatus(stream net.Conn, service *models.NewService) error {
 	for _, partition := range partitions {
 		diskMap := make(map[string]interface{})
 		usage, _ := disk.Usage(partition.Mountpoint)
+		if usage == nil {
+			// 没有权限访问的挂载点
+			usage = &disk.UsageStat{}
+		}
 		diskMap["disk"] = partition.Mountpoint     //第几块磁盘
 		diskMap["total"] = usage.Total             //总大小
 		diskMap["free"] = usage.Free               //剩余空间
@@ -90,14 +102,12 @@ func GetSystemStatus(stream net.Conn, service *models.NewService) error {
 	statMap["message"] = "success"
 	rstByte, err := json.Marshal(statMap)
 	if err != nil {
-		log.Println("json.Marshal(statMap)：")
-		log.Println(err.Error())
+		log.Println("json.Marshal(statMap)：" + err.Error())
+		return err
 	}
-	//log.Println(string(rstByte))
 	err = msg.WriteMsg(stream, &models.JsonResponse{Code: 0, Msg: "Success", Result: string(rstByte)})
 	if err != nil {
-		log.Println("写消息错误：")
-		log.Println(err.Error())
+		log.Println("写消息错误：" + err.Error())
 	}
 	return err
 }
