@@ -40,9 +40,12 @@ func startHTTP() {
 	if !IsLibrary && os.Getenv(gin.EnvGinMode) == "" {
 		gin.SetMode(gin.ReleaseMode)
 	}
-	r := gin.Default()
+	// 页面每隔几秒读一次访问日志，这些请求不写进网关自己的日志（否则日志文件会被它们填满）
+	r := gin.New()
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/api/access-log"}}), gin.Recovery())
 	r.GET("/", services.GatewayManager.IndexHandler)
 	r.GET("/DisplayQrHandler", services.GatewayManager.DisplayQrHandler)
+	r.GET("/api/access-log", services.GatewayManager.AccessLogHandler)
 	log.Printf("Http 监听端口: %d\n", port)
 	if err := r.Run(fmt.Sprintf(":%d", port)); err != nil {
 		log.Printf("HTTP 服务启动失败: %v", err)

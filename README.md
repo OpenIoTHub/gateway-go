@@ -151,6 +151,16 @@ capabilities:
 A disabled capability is not advertised, and requests for it are refused the same way an unknown request is.
 To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop`.
 
+## Access log
+
+The gateway page (`http://<gateway>:34323/`) lists what access clients recently asked this gateway to do: the type of
+each request (`tcp`, `udp`, `ssh`, `ws`, `service`, ...), its target (`host:port`, URL, service name) and whether the
+gateway reached it. The same data is available as JSON from `GET /api/access-log[?limit=N]`.
+
+Only the latest 200 entries are kept, in memory, with bounded string lengths; repeated identical requests are merged
+into one entry with a counter. Nothing is written to disk and the list is empty again after a restart. Credentials
+(SSH user and password, the user-info and query string of URLs) are never recorded.
+
 ## Build dynamic/static Library
 ```shell
 #build and push mobile lib

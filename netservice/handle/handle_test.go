@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OpenIoTHub/gateway-go/v2/accesslog"
 	"github.com/OpenIoTHub/gateway-go/v2/config"
 	gwmodels "github.com/OpenIoTHub/gateway-go/v2/models"
 	"github.com/OpenIoTHub/utils/v2/models"
@@ -245,6 +246,10 @@ func TestDisabledConnectCapabilityClosesStream(t *testing.T) {
 	expectClosed(t, c)
 	c = request(t, "", &models.ConnectSSH{TargetIP: "127.0.0.1", TargetPort: 9})
 	expectClosed(t, c)
+	// 被关闭的能力的请求记入访问日志，原因是 disabled
+	if e := waitAccess(t, accesslog.TypeSSH, "127.0.0.1:9"); e.OK || e.Error != accesslog.Disabled {
+		t.Fatalf("%+v", e)
+	}
 
 	// 核心能力不受影响
 	c = request(t, "", &models.Ping{})
@@ -252,5 +257,110 @@ func TestDisabledConnectCapabilityClosesStream(t *testing.T) {
 		t.Fatal(err)
 	} else if _, ok := reply.(*models.Pong); !ok {
 		t.Fatalf("期望 Pong，得到 %T", reply)
+	}
+}
+
+// findAccess 在访问日志里找一条记录。
+func findAccess(typ, target string) (accesslog.Entry, bool) {
+	for _, e := range accesslog.Default.Snapshot(0) {
+		if e.Type == typ && e.Target == target {
+			return e, true
+		}
+	}
+	return accesslog.Entry{}, false
+}
+
+func waitAccess(t *testing.T, typ, target string) accesslog.Entry {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if e, ok := findAccess(typ, target); ok {
+			return e
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("访问日志里没有 %s %s：%+v", typ, target, accesslog.Default.Snapshot(0))
+	return accesslog.Entry{}
+}
+
+func TestAccessLogRecordsTypeTargetAndResult(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	request(t, "", &models.ConnectTCP{TargetIP: "127.0.0.1", TargetPort: port})
+	if e := waitAccess(t, accesslog.TypeTCP, "127.0.0.1:"+strconv.Itoa(port)); !e.OK || e.Error != "" {
+		t.Fatalf("连上了目标却记成失败：%+v", e)
+	}
+
+	// 连不上的目标：记为失败并带原因
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPort := closed.Addr().(*net.TCPAddr).Port
+	closed.Close()
+	expectClosed(t, request(t, "", &models.ConnectTCP{TargetIP: "127.0.0.1", TargetPort: closedPort}))
+	if e := waitAccess(t, accesslog.TypeTCP, "127.0.0.1:"+strconv.Itoa(closedPort)); e.OK || e.Error == "" {
+		t.Fatalf("连不上目标却记成成功：%+v", e)
+	}
+
+	// 不认识的子服务
+	request(t, "", &models.NewService{Type: "no-such-service"})
+	if e := waitAccess(t, accesslog.TypeService, "no-such-service"); e.OK {
+		t.Fatalf("不认识的子服务记成了成功：%+v", e)
+	}
+	// 核心子服务
+	request(t, "", &models.NewService{Type: "GetGatewayInfo"})
+	if e := waitAccess(t, accesslog.TypeService, "GetGatewayInfo"); !e.OK {
+		t.Fatalf("GetGatewayInfo 记成了失败：%+v", e)
+	}
+}
+
+func TestAccessLogTargetsCarryNoCredentials(t *testing.T) {
+	typ, target, ok := accessOf(&models.ConnectSSH{TargetIP: "10.0.0.2", TargetPort: 22, UserName: "root", PassWord: "hunter2"})
+	if !ok || typ != accesslog.TypeSSH || target != "10.0.0.2:22" {
+		t.Fatalf("%s %q %v", typ, target, ok)
+	}
+	_, target, _ = accessOf(&models.ConnectWss{TargetUrl: "wss://u:p@cam.lan/live?token=secret"})
+	if target != "wss://cam.lan/live" {
+		t.Fatal(target)
+	}
+	_, target, _ = accessOf(&models.NewService{Type: "files", Config: `{"op":"read","path":"/docs/a.txt"}`})
+	if target != "files read /docs/a.txt" {
+		t.Fatal(target)
+	}
+	_, target, _ = accessOf(&models.NewService{Type: "files", Config: `not json`})
+	if target != "files" {
+		t.Fatal(target)
+	}
+	if _, _, ok := accessOf(&models.Ping{}); ok {
+		t.Fatal("Ping 不应当记入访问日志")
+	}
+	if _, _, ok := accessOf(&models.NewSubSession{}); ok {
+		t.Fatal("子会话不应当记入访问日志")
+	}
+}
+
+func TestAccessLogErrorDoesNotLeakURLCredentials(t *testing.T) {
+	m := &models.ConnectWs{TargetUrl: "ws://u:hunter2@127.0.0.1:1/ws?token=hunter2"}
+	_, target, _ := accessOf(m)
+	got := accessError(m, target, errors.New("websocket.Dial "+m.TargetUrl+": connection refused"))
+	if got != "websocket.Dial ws://127.0.0.1:1/ws: connection refused" {
+		t.Fatal(got)
+	}
+	if accessError(m, target, nil) != "" {
+		t.Fatal("成功时原因应当为空")
 	}
 }

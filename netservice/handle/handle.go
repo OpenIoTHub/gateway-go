@@ -1,10 +1,13 @@
 package handle
 
 import (
+	"encoding/json"
 	"errors"
 	"log"
 	"net"
+	"strings"
 
+	"github.com/OpenIoTHub/gateway-go/v2/accesslog"
 	"github.com/OpenIoTHub/gateway-go/v2/capability"
 	connect "github.com/OpenIoTHub/gateway-go/v2/netservice/services/connect/conn"
 	"github.com/OpenIoTHub/gateway-go/v2/netservice/services/connect/service"
@@ -37,6 +40,9 @@ func HandleStream(stream net.Conn, tokenStr string) {
 	// 被裁掉或被配置关掉的能力：和不认识这个请求一样，直接关流
 	if id := capabilityOf(rawMsg); id != "" && !capability.Enabled(id) {
 		log.Printf("能力 %s 未开启，拒绝 %T 请求", id, rawMsg)
+		if typ, target, ok := accessOf(rawMsg); ok {
+			accesslog.Default.Record(typ, target, accesslog.Disabled)
+		}
 		stream.Close()
 		return
 	}
@@ -65,6 +71,8 @@ func HandleStream(stream net.Conn, tokenStr string) {
 		log.Printf("处理SSH连接: %s:%d", m.TargetIP, m.TargetPort)
 		joinErr = connect.JoinSSH(stream, m.TargetIP, m.TargetPort, m.UserName, m.PassWord)
 	case *models.NewService:
+		// 子服务可能一直占着这条流（组播监听、虚拟网卡、下载）：受理时就记，不等它结束
+		recordService(m)
 		joinErr = service.ServiceHdl(stream, m)
 
 	case *models.NewSubSession:
@@ -139,6 +147,11 @@ func HandleStream(stream net.Conn, tokenStr string) {
 		case "tcp", "udp", "tls":
 			response.Code, response.Message = service.CheckTcpUdpTls(m.Type, m.Addr)
 		}
+		if response.Code == 0 {
+			accesslog.Default.Record(accesslog.TypeCheck, m.Type+"://"+m.Addr, "")
+		} else {
+			accesslog.Default.Record(accesslog.TypeCheck, m.Type+"://"+m.Addr, orFailed(response.Message))
+		}
 		if err := msg.WriteMsg(stream, response); err != nil {
 			log.Printf("发送检查状态响应失败: %v", err)
 		}
@@ -152,10 +165,89 @@ func HandleStream(stream net.Conn, tokenStr string) {
 		log.Printf("未知的消息类型: %T", rawMsg)
 		stream.Close()
 	}
+	// 转发类请求到这里已经知道连没连上目标
+	if _, isService := rawMsg.(*models.NewService); !isService {
+		if typ, target, ok := accessOf(rawMsg); ok {
+			accesslog.Default.Record(typ, target, accessError(rawMsg, target, joinErr))
+		}
+	}
 	if joinErr != nil {
 		log.Printf("处理 %T 失败: %v", rawMsg, joinErr)
 		stream.Close()
 	}
+}
+
+// accessOf 返回一条请求在访问日志里的类型与目标；不记入日志的请求（Ping、工作连接、
+// 子会话、P2P 协商等）返回 ok=false。目标里不带凭据：SSH 的用户名密码不记，URL 去掉查询串。
+func accessOf(m interface{}) (typ, target string, ok bool) {
+	switch m := m.(type) {
+	case *models.ConnectTCP:
+		return accesslog.TypeTCP, accesslog.HostPort(m.TargetIP, m.TargetPort), true
+	case *models.ConnectSTCP:
+		return accesslog.TypeSTCP, accesslog.HostPort(m.TargetIP, m.TargetPort), true
+	case *models.ConnectUDP:
+		return accesslog.TypeUDP, accesslog.HostPort(m.TargetIP, m.TargetPort), true
+	case *models.ConnectSSH:
+		return accesslog.TypeSSH, accesslog.HostPort(m.TargetIP, m.TargetPort), true
+	case *models.ConnectWs:
+		return accesslog.TypeWs, accesslog.URL(m.TargetUrl), true
+	case *models.ConnectWss:
+		return accesslog.TypeWss, accesslog.URL(m.TargetUrl), true
+	case *models.ConnectSerialPort:
+		return accesslog.TypeSerial, m.PortName, true
+	case *models.NewService:
+		return accesslog.TypeService, serviceTarget(m), true
+	}
+	return "", "", false
+}
+
+// accessError 是失败原因在访问日志里的写法。拨号库的错误信息里会带上完整的目标 URL
+// （可能含 userinfo、查询串里的令牌）：换成已经去掉凭据的 target。
+func accessError(m interface{}, target string, err error) string {
+	if err == nil {
+		return ""
+	}
+	text := orFailed(err.Error())
+	switch m := m.(type) {
+	case *models.ConnectWs:
+		text = strings.ReplaceAll(text, m.TargetUrl, target)
+	case *models.ConnectWss:
+		text = strings.ReplaceAll(text, m.TargetUrl, target)
+	}
+	return text
+}
+
+// serviceTarget 是 NewService 在访问日志里的目标：子服务的类型；文件操作再带上操作和路径。
+func serviceTarget(m *models.NewService) string {
+	if m.Type != "files" {
+		return m.Type
+	}
+	var req struct {
+		Op   string `json:"op"`
+		Path string `json:"path"`
+	}
+	if json.Unmarshal([]byte(m.Config), &req) != nil || req.Op == "" {
+		return m.Type
+	}
+	return m.Type + " " + req.Op + " " + req.Path
+}
+
+// recordService 按"网关受不受理"记一条 NewService。
+func recordService(m *models.NewService) {
+	errText := ""
+	if known, enabled := service.Status(m.Type); !known {
+		errText = "unknown service type"
+	} else if !enabled {
+		errText = accesslog.Disabled
+	}
+	accesslog.Default.Record(accesslog.TypeService, serviceTarget(m), errText)
+}
+
+func orFailed(reason string) string {
+	if reason == "" {
+		return "failed"
+	}
+	return reason
 }
 
 // capabilityOf 返回一条请求所属的可选能力；核心请求返回空串。

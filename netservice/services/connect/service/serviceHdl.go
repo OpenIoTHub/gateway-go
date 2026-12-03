@@ -30,10 +30,7 @@ func ServiceHdl(stream net.Conn, service *models.NewService) error {
 	if service.Type == "GetGatewayInfo" {
 		return GetGatewayInfo(stream, service)
 	}
-	svc, ok := builtin[service.Type]
-	if !ok {
-		svc, ok = findExtension(service.Type)
-	}
+	svc, ok := lookup(service.Type)
 	if ok && !capability.Enabled(svc.capability) {
 		log.Printf("能力 %s 未开启，拒绝 %s 请求", svc.capability, service.Type)
 		ok = false
@@ -46,4 +43,25 @@ func ServiceHdl(stream net.Conn, service *models.NewService) error {
 		return stream.Close()
 	}
 	return svc.handler(stream, service)
+}
+
+func lookup(serviceType string) (extension, bool) {
+	svc, ok := builtin[serviceType]
+	if !ok {
+		svc, ok = findExtension(serviceType)
+	}
+	return svc, ok
+}
+
+// Status 说明本网关会不会受理某种 NewService 请求：
+// known 为 false 表示不认识这个类型；known 而 enabled 为 false 表示它所属的能力被裁剪或关闭了。
+func Status(serviceType string) (known, enabled bool) {
+	if serviceType == "GetGatewayInfo" {
+		return true, true
+	}
+	svc, ok := lookup(serviceType)
+	if !ok {
+		return false, false
+	}
+	return true, capability.Enabled(svc.capability)
 }
