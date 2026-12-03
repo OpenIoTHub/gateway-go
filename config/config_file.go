@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/OpenIoTHub/gateway-go/v2/models"
 	uuid "github.com/satori/go.uuid"
@@ -59,6 +60,7 @@ func Load() error {
 	loaded.LoginWithTokenMap = nil
 	// 清空后再解：这样才分得清 UUID 是文件里的，还是进程启动时随机生成的默认值
 	loaded.GatewayUUID = ""
+	loaded.Capabilities = nil
 	if ConfigMode.LogConfig != nil {
 		logConfig := *ConfigMode.LogConfig
 		loaded.LogConfig = &logConfig
@@ -121,4 +123,29 @@ func DeleteToken(runId string) (bool, error) {
 	}
 	delete(ConfigMode.LoginWithTokenMap, runId)
 	return true, writeLocked(ConfigMode, ConfigFilePath)
+}
+
+// CapabilityDisabled 报告配置里是否关掉了某项能力。
+func CapabilityDisabled(id string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	if ConfigMode.Capabilities == nil {
+		return false
+	}
+	for _, disabled := range ConfigMode.Capabilities.Disabled {
+		if strings.EqualFold(strings.TrimSpace(disabled), id) {
+			return true
+		}
+	}
+	return false
+}
+
+// FilesShare 返回 files 能力的共享目录；没有配置时 root 为空。
+func FilesShare() (root string, readOnly bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	if ConfigMode.Capabilities == nil || ConfigMode.Capabilities.Files == nil {
+		return "", false
+	}
+	return strings.TrimSpace(ConfigMode.Capabilities.Files.Root), ConfigMode.Capabilities.Files.ReadOnly
 }

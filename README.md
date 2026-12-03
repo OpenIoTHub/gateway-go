@@ -91,6 +91,66 @@ $ docker run -it --net=host openiothub/gateway-go:latest
 Note that the image will almost always have the last stable Go version.
 
 [releases]: https://github.com/OpenIoTHub/gateway-go/v2/releases
+## Gateway info and optional capabilities
+
+The access client can ask a gateway what it is and what it can do (`GetGatewayInfo`): program name and version,
+operating system, hostname, uptime, and the list of capabilities this gateway currently provides. Clients use the
+list to show or hide features. Gateways older than this request keep working with new clients, and old clients keep
+working with new gateways; nothing in the configuration file is required.
+
+Two capabilities go beyond port forwarding:
+
+* `desktop` reports the remote-desktop services found on the gateway host (RDP on 3389, VNC on 5900), so the client
+  can offer them without the user typing an address. Nothing is installed or started by the gateway.
+* `files` lets the client browse, download and upload files in **one** directory of the gateway host. It is off
+  until you name that directory, because everyone who holds an access token of this gateway can then read (and,
+  unless `readonly` is set, change) what is in it.
+
+Both, and any other non-core capability, can be switched off per gateway. All keys are optional; add them to
+`gateway-go.yaml` only when needed:
+
+```yaml
+capabilities:
+    # ids: stcp udp ws ssh serial mdns portscan sysstatus ipv6 multicast tap tun p2p files desktop
+    disabled: [ssh, tap, tun]
+    files:
+        root: /srv/share
+        readonly: false
+```
+
+A disabled capability is not advertised, and requests for it are refused the same way an unknown request is.
+To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop`.
+
+## Gateway info and optional capabilities
+
+The access client can ask a gateway what it is and what it can do (`GetGatewayInfo`): program name and version,
+operating system, hostname, uptime, and the list of capabilities this gateway currently provides. Clients use the
+list to show or hide features. Gateways older than this request keep working with new clients, and old clients keep
+working with new gateways; nothing in the configuration file is required.
+
+Two capabilities go beyond port forwarding:
+
+* `desktop` reports the remote-desktop services found on the gateway host (RDP on 3389, VNC on 5900), so the client
+  can offer them without the user typing an address. Nothing is installed or started by the gateway.
+* `files` lets the client browse, download and upload files in **one** directory of the gateway host. It is off
+  until you name that directory, because everyone who holds an access token of this gateway can then read (and,
+  unless `readonly` is set, change) what is in it.
+
+Both, and any other non-core capability, can be switched off per gateway. All keys are optional; add them to
+`gateway-go.yaml` only when needed:
+
+```yaml
+capabilities:
+    # ids: stcp udp ws ssh serial mdns portscan sysstatus ipv6 multicast tap tun p2p files desktop
+    disabled: [ssh, tap, tun]
+    files:
+        root: /srv/share
+        readonly: false
+```
+
+A disabled capability is not advertised, and requests for it are refused the same way an unknown request is.
+To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop`.
+
 ## Build dynamic/static Library
 ```shell
 #build and push mobile lib

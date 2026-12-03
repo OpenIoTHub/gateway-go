@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OpenIoTHub/gateway-go/v2/config"
+	gwmodels "github.com/OpenIoTHub/gateway-go/v2/models"
 	"github.com/OpenIoTHub/utils/v2/models"
 	"github.com/OpenIoTHub/utils/v2/msg"
 )
@@ -230,5 +232,25 @@ func TestUnknownServiceRepliesFailure(t *testing.T) {
 	}
 	if r, ok := reply.(*models.JsonResponse); !ok || r.Code != 1 {
 		t.Fatalf("期望 Code=1 的 JsonResponse，得到 %T %+v", reply, reply)
+	}
+}
+
+// 被配置关掉的连接类能力：和不认识这个请求一样，直接关流。
+func TestDisabledConnectCapabilityClosesStream(t *testing.T) {
+	orig := config.ConfigMode.Capabilities
+	config.ConfigMode.Capabilities = &gwmodels.CapabilitiesConfig{Disabled: []string{"udp", "ssh"}}
+	defer func() { config.ConfigMode.Capabilities = orig }()
+
+	c := request(t, "", &models.ConnectUDP{TargetIP: "127.0.0.1", TargetPort: 9})
+	expectClosed(t, c)
+	c = request(t, "", &models.ConnectSSH{TargetIP: "127.0.0.1", TargetPort: 9})
+	expectClosed(t, c)
+
+	// 核心能力不受影响
+	c = request(t, "", &models.Ping{})
+	if reply, err := msg.ReadMsg(c); err != nil {
+		t.Fatal(err)
+	} else if _, ok := reply.(*models.Pong); !ok {
+		t.Fatalf("期望 Pong，得到 %T", reply)
 	}
 }

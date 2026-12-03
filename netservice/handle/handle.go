@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 
+	"github.com/OpenIoTHub/gateway-go/v2/capability"
 	connect "github.com/OpenIoTHub/gateway-go/v2/netservice/services/connect/conn"
 	"github.com/OpenIoTHub/gateway-go/v2/netservice/services/connect/service"
 	"github.com/OpenIoTHub/gateway-go/v2/netservice/services/login"
@@ -30,6 +31,12 @@ func HandleStream(stream net.Conn, tokenStr string) {
 	rawMsg, err := msg.ReadMsg(stream)
 	if err != nil {
 		log.Printf("从stream读取数据错误: %v", err)
+		stream.Close()
+		return
+	}
+	// 被裁掉或被配置关掉的能力：和不认识这个请求一样，直接关流
+	if id := capabilityOf(rawMsg); id != "" && !capability.Enabled(id) {
+		log.Printf("能力 %s 未开启，拒绝 %T 请求", id, rawMsg)
 		stream.Close()
 		return
 	}
@@ -149,6 +156,26 @@ func HandleStream(stream net.Conn, tokenStr string) {
 		log.Printf("处理 %T 失败: %v", rawMsg, joinErr)
 		stream.Close()
 	}
+}
+
+// capabilityOf 返回一条请求所属的可选能力；核心请求返回空串。
+// NewService 的各个子服务在 service.ServiceHdl 里判断。
+func capabilityOf(m interface{}) string {
+	switch m.(type) {
+	case *models.ConnectSTCP:
+		return capability.STCP
+	case *models.ConnectUDP:
+		return capability.UDP
+	case *models.ConnectWs, *models.ConnectWss:
+		return capability.WS
+	case *models.ConnectSSH:
+		return capability.SSH
+	case *models.ConnectSerialPort:
+		return capability.Serial
+	case *models.ReqNewP2PCtrlAsServer, *models.ReqNewP2PCtrlAsClient:
+		return capability.P2P
+	}
+	return ""
 }
 
 // HandleSession 在一个 yamux 会话（子会话、P2P、IPv6 直连）上接受并处理流，直到会话结束。

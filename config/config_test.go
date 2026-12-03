@@ -177,3 +177,51 @@ func TestSetupLoggingSurvivesUnwritableLogFile(t *testing.T) {
 	})
 	t.Cleanup(func() { SetupLogging(&models.LogConfig{EnableStdout: true}) })
 }
+
+// capabilities 是可选项：没配置时不能写进文件（旧版本、其他实现读的是同一个文件），配置了要原样保留。
+func TestCapabilitiesAreOptionalAndPreserved(t *testing.T) {
+	path := useTempConfig(t, "gatewayuuid: 11111111-2222-3333-4444-555555555555\nloginwithtokenmap: {}\n")
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if CapabilityDisabled("ssh") {
+		t.Fatal("没有配置时不应当关掉任何能力")
+	}
+	if root, _ := FilesShare(); root != "" {
+		t.Fatalf("没有配置时不应当有共享目录，得到 %q", root)
+	}
+	if err := SetToken("run", "token"); err != nil {
+		t.Fatal(err)
+	}
+	if written, _ := os.ReadFile(path); strings.Contains(string(written), "capabilities") {
+		t.Fatalf("没有配置 capabilities 时不应当写进文件:\n%s", written)
+	}
+
+	path = useTempConfig(t, `gatewayuuid: 11111111-2222-3333-4444-555555555555
+loginwithtokenmap: {}
+capabilities:
+    disabled: [ssh, " Desktop "]
+    files:
+        root: /srv/share
+        readonly: true
+`)
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if !CapabilityDisabled("ssh") || !CapabilityDisabled("desktop") || CapabilityDisabled("udp") {
+		t.Fatal("disabled 列表没有生效")
+	}
+	if root, readOnly := FilesShare(); root != "/srv/share" || !readOnly {
+		t.Fatalf("FilesShare = %q, %v", root, readOnly)
+	}
+	if err := SetToken("run", "token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if root, readOnly := FilesShare(); root != "/srv/share" || !readOnly || !CapabilityDisabled("ssh") {
+		written, _ := os.ReadFile(path)
+		t.Fatalf("写回配置文件后 capabilities 丢了:\n%s", written)
+	}
+}
