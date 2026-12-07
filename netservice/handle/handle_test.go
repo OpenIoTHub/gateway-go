@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -343,6 +344,22 @@ func TestAccessLogTargetsCarryNoCredentials(t *testing.T) {
 	}
 	_, target, _ = accessOf(&models.NewService{Type: "files", Config: `not json`})
 	if target != "files" {
+		t.Fatal(target)
+	}
+	// matter 带上操作；datagram 只有类型
+	for config, want := range map[string]string{
+		`{"op":"discover","kinds":["operational"]}`: "matter discover",
+		`{"op":"pair"}`: "matter pair",
+		`{"kinds":[]}`:  "matter",
+		`not json`:      "matter",
+		`{"op":"` + strings.Repeat("x", 33) + `"}`: "matter",
+	} {
+		if _, target, _ = accessOf(&models.NewService{Type: "matter", Config: config}); target != want {
+			t.Fatalf("matter %s: target = %q, 期望 %q", config, target, want)
+		}
+	}
+	_, target, _ = accessOf(&models.NewService{Type: "datagram", Config: `{"future":1}`})
+	if target != "datagram" {
 		t.Fatal(target)
 	}
 	if _, _, ok := accessOf(&models.Ping{}); ok {

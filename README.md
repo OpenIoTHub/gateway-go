@@ -98,20 +98,26 @@ operating system, hostname, uptime, and the list of capabilities this gateway cu
 list to show or hide features. Gateways older than this request keep working with new clients, and old clients keep
 working with new gateways; nothing in the configuration file is required.
 
-Two capabilities go beyond port forwarding:
+Four capabilities go beyond port forwarding:
 
 * `desktop` reports the remote-desktop services found on the gateway host (RDP on 3389, VNC on 5900), so the client
   can offer them without the user typing an address. Nothing is installed or started by the gateway.
 * `files` lets the client browse, download and upload files in **one** directory of the gateway host. It is off
   until you name that directory, because everyone who holds an access token of this gateway can then read (and,
   unless `readonly` is set, change) what is in it.
+* `datagram` gives the client a UDP socket on the gateway host: it sends and receives whole datagrams to and from
+  any number of LAN devices through one stream. Protocols that need this (Matter, CoAP, vendor protocols) can then be
+  spoken by the client itself.
+* `matter` browses the gateway's network for Matter devices (DNS-SD types `_matterc._udp` and `_matter._tcp`) and
+  reports what they advertise. The gateway takes no part in commissioning or control and stores no Matter
+  credentials: the client is the Matter controller and reaches the devices through `datagram`, so it needs both.
 
-Both, and any other non-core capability, can be switched off per gateway. All keys are optional; add them to
+These, and any other non-core capability, can be switched off per gateway. All keys are optional; add them to
 `gateway-go.yaml` only when needed:
 
 ```yaml
 capabilities:
-    # ids: stcp udp ws ssh serial mdns portscan sysstatus ipv6 multicast tap tun p2p files desktop
+    # ids: stcp udp ws ssh serial mdns portscan sysstatus ipv6 multicast tap tun p2p files desktop datagram matter
     disabled: [ssh, tap, tun]
     files:
         root: /srv/share
@@ -119,7 +125,7 @@ capabilities:
 ```
 
 A disabled capability is not advertised, and requests for it are refused the same way an unknown request is.
-To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop`.
+To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop,nodatagram,nomatter`.
 
 ## Gateway info and optional capabilities
 
@@ -128,20 +134,26 @@ operating system, hostname, uptime, and the list of capabilities this gateway cu
 list to show or hide features. Gateways older than this request keep working with new clients, and old clients keep
 working with new gateways; nothing in the configuration file is required.
 
-Two capabilities go beyond port forwarding:
+Four capabilities go beyond port forwarding:
 
 * `desktop` reports the remote-desktop services found on the gateway host (RDP on 3389, VNC on 5900), so the client
   can offer them without the user typing an address. Nothing is installed or started by the gateway.
 * `files` lets the client browse, download and upload files in **one** directory of the gateway host. It is off
   until you name that directory, because everyone who holds an access token of this gateway can then read (and,
   unless `readonly` is set, change) what is in it.
+* `datagram` gives the client a UDP socket on the gateway host: it sends and receives whole datagrams to and from
+  any number of LAN devices through one stream. Protocols that need this (Matter, CoAP, vendor protocols) can then be
+  spoken by the client itself.
+* `matter` browses the gateway's network for Matter devices (DNS-SD types `_matterc._udp` and `_matter._tcp`) and
+  reports what they advertise. The gateway takes no part in commissioning or control and stores no Matter
+  credentials: the client is the Matter controller and reaches the devices through `datagram`, so it needs both.
 
-Both, and any other non-core capability, can be switched off per gateway. All keys are optional; add them to
+These, and any other non-core capability, can be switched off per gateway. All keys are optional; add them to
 `gateway-go.yaml` only when needed:
 
 ```yaml
 capabilities:
-    # ids: stcp udp ws ssh serial mdns portscan sysstatus ipv6 multicast tap tun p2p files desktop
+    # ids: stcp udp ws ssh serial mdns portscan sysstatus ipv6 multicast tap tun p2p files desktop datagram matter
     disabled: [ssh, tap, tun]
     files:
         root: /srv/share
@@ -149,7 +161,7 @@ capabilities:
 ```
 
 A disabled capability is not advertised, and requests for it are refused the same way an unknown request is.
-To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop`.
+To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop,nodatagram,nomatter`.
 
 ## Access log
 

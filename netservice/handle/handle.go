@@ -217,8 +217,18 @@ func accessError(m interface{}, target string, err error) string {
 	return text
 }
 
-// serviceTarget 是 NewService 在访问日志里的目标：子服务的类型；文件操作再带上操作和路径。
+// serviceTarget 是 NewService 在访问日志里的目标：子服务的类型；文件操作再带上操作和路径，
+// matter 带上操作。
 func serviceTarget(m *models.NewService) string {
+	if m.Type == "matter" {
+		var req struct {
+			Op string `json:"op"`
+		}
+		if json.Unmarshal([]byte(m.Config), &req) != nil || req.Op == "" || len(req.Op) > 32 {
+			return m.Type
+		}
+		return m.Type + " " + req.Op
+	}
 	if m.Type != "files" {
 		return m.Type
 	}

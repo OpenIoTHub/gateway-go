@@ -69,6 +69,12 @@ func FindAllmDNS(stream net.Conn, service *models.NewService) error {
 // browse 做一次限时的 mDNS 浏览。本机没有可用的组播网卡时返回空结果而不是错误，
 // 这样手动注册的服务仍然能返回给访问端。
 func browse(config models.FindmDNS) ([]*models.MDNSResult, error) {
+	//TODO 发现时间
+	return browseFor(config.Service, config.Domain, time.Millisecond*time.Duration(config.Second)*250)
+}
+
+// browseFor 浏览 service 这种服务类型，持续 timeOut。
+func browseFor(service, domain string, timeOut time.Duration) ([]*models.MDNSResult, error) {
 	browseMu.Lock()
 	defer browseMu.Unlock()
 	rst := make([]*models.MDNSResult, 0)
@@ -96,14 +102,13 @@ func browse(config models.FindmDNS) ([]*models.MDNSResult, error) {
 			})
 		}
 	}()
-	//TODO 发现时间
-	timeOut := time.Millisecond * time.Duration(config.Second) * 250
 	ctx, cancel := context.WithTimeout(context.Background(), timeOut)
 	defer cancel()
-	if err := resolver.Browse(ctx, config.Service, config.Domain, entries); err != nil {
+	if err := resolver.Browse(ctx, service, domain, entries); err != nil {
 		log.Println("resolver.Browse:" + err.Error())
 		return nil, err
 	}
+	go queryEveryInterface(ctx, service, domain)
 	<-ctx.Done()
 	// zeroconf 在 ctx 结束后关闭 entries；等收集协程读完，rst 才不会再被写
 	<-browsed

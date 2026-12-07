@@ -78,7 +78,7 @@ func TestGatewayInfo(t *testing.T) {
 	if reply.StartTime == 0 || reply.StartTime > time.Now().Unix() || reply.Uptime == nil {
 		t.Fatalf("启动时间不对: %+v", reply)
 	}
-	for _, id := range []string{"stcp", "udp", "ws", "ssh", "mdns", "portscan", "sysstatus", "ipv6", "multicast", "p2p", "desktop"} {
+	for _, id := range []string{"stcp", "udp", "ws", "ssh", "mdns", "portscan", "sysstatus", "ipv6", "multicast", "p2p", "desktop", "datagram", "matter"} {
 		if _, ok := caps[id]; !ok {
 			t.Errorf("默认应当提供 %s", id)
 		}
@@ -108,6 +108,40 @@ func TestDisabledCapabilitiesAreNotListedNorServed(t *testing.T) {
 		if r.Code != 1 || r.Result != "Unknown service type" {
 			t.Errorf("%s 被关掉后应当按未知类型应答，得到 %+v", serviceType, r)
 		}
+	}
+}
+
+// datagram 与 matter 各自可以关掉：关掉的不列出，请求按未知类型应答；另一个不受影响。
+func TestDatagramAndMatterCanBeDisabled(t *testing.T) {
+	withCapabilities(t, &gwmodels.CapabilitiesConfig{Disabled: []string{"matter"}})
+	_, caps := gatewayInfo(t)
+	if _, ok := caps["matter"]; ok {
+		t.Error("matter 已被关掉，不应当出现在清单里")
+	}
+	if _, ok := caps["datagram"]; !ok {
+		t.Error("datagram 没有被关掉，应当还在")
+	}
+	if r := callService(t, "matter", `{"op":"discover","kinds":["ble"]}`); r.Code != 1 || r.Result != "Unknown service type" {
+		t.Errorf("matter 被关掉后应当按未知类型应答，得到 %+v", r)
+	}
+	if r := callService(t, "datagram", ""); r.Code != 0 || r.Result != "{}" {
+		t.Errorf("datagram = %+v", r)
+	}
+
+	withCapabilities(t, &gwmodels.CapabilitiesConfig{Disabled: []string{"datagram"}})
+	_, caps = gatewayInfo(t)
+	if _, ok := caps["datagram"]; ok {
+		t.Error("datagram 已被关掉，不应当出现在清单里")
+	}
+	if r := callService(t, "datagram", ""); r.Code != 1 || r.Result != "Unknown service type" {
+		t.Errorf("datagram 被关掉后应当按未知类型应答，得到 %+v", r)
+	}
+	// 没有可浏览的类别：立即应答空的 devices
+	if r := callService(t, "matter", `{"op":"discover","kinds":["ble"]}`); r.Code != 0 || r.Result != `{"devices":[]}` {
+		t.Errorf("matter = %+v", r)
+	}
+	if r := callService(t, "matter", `{"op":"pair"}`); r.Code != 1 || r.Msg != "Failed" || r.Result == "Unknown service type" {
+		t.Errorf("不认识的 op: %+v", r)
 	}
 }
 

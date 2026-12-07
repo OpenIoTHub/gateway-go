@@ -1,7 +1,7 @@
 // Package capability 是网关的能力清单。
 //
 // 除了核心的 TCP 转发和会话管理，网关的其余能力都可以按使用场景增减：
-// 编译时用 build tag 裁掉（nofiles、nodesktop），运行时在配置文件的 capabilities.disabled 里关掉，
+// 编译时用 build tag 裁掉（nofiles、nodesktop、nodatagram、nomatter），运行时在配置文件的 capabilities.disabled 里关掉，
 // 有些能力在某些平台上本来就没有。访问端用 GetGatewayInfo 取这份清单，据此显示或隐藏功能入口。
 //
 // 能力 id 是线协议的一部分（PROTOCOL.md §6.1），不能改名。
@@ -30,6 +30,8 @@ const (
 	P2P       = "p2p"
 	Files     = "files"
 	Desktop   = "desktop"
+	Datagram  = "datagram"
+	Matter    = "matter"
 )
 
 // Provider 描述一项能力。
