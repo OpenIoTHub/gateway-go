@@ -24,6 +24,8 @@ func GetIPv6Addr(stream net.Conn, service *models.NewService) error {
 	err := json.Unmarshal([]byte(service.Config), &remoteIpv6ServerConfig)
 	if err != nil {
 		log.Println("json.Unmarshal([]byte(service.Config), &config):" + err.Error())
+		// 直接关流时访问端读应答得到 unexpected EOF（need 4 bytes, got 0）。
+		_ = msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "Failed", Result: "invalid GetIPv6Addr config"})
 		return err
 	}
 	// 回连只是锦上添花，任务队列满了就放弃这一次，不能让应答卡在这里

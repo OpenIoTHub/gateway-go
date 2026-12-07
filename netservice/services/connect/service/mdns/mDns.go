@@ -27,6 +27,8 @@ func FindAllmDNS(stream net.Conn, service *models.NewService) error {
 	var config models.FindmDNS
 	if err := json.Unmarshal([]byte(service.Config), &config); err != nil {
 		log.Println("json.Unmarshal([]byte(service.Config), &config):" + err.Error())
+		// 直接关流时访问端只能读到 unexpected EOF，分不出是配置错了还是会话断了。
+		_ = msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "Failed", Result: "invalid mDNSFind config"})
 		return err
 	}
 
@@ -105,8 +107,15 @@ func browseFor(service, domain string, timeOut time.Duration) ([]*models.MDNSRes
 	ctx, cancel := context.WithTimeout(context.Background(), timeOut)
 	defer cancel()
 	if err := resolver.Browse(ctx, service, domain, entries); err != nil {
+		// 本机没有组播权限或没有可用网卡时，浏览失败不能让整个请求没有应答：
+		// 访问端会把「流被直接关掉」看成 unexpected EOF。已经登记的服务仍然要返回。
 		log.Println("resolver.Browse:" + err.Error())
-		return nil, err
+		cancel()
+		select {
+		case <-browsed:
+		case <-time.After(time.Second):
+		}
+		return rst, nil
 	}
 	go queryEveryInterface(ctx, service, domain)
 	<-ctx.Done()
