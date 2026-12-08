@@ -12,6 +12,7 @@ import (
 
 	"github.com/OpenIoTHub/utils/v2/models"
 	"github.com/OpenIoTHub/utils/v2/msg"
+	"golang.org/x/net/ipv4"
 )
 
 func TestFrameCodec(t *testing.T) {
@@ -107,6 +108,23 @@ func TestSendQueueDropsWhenFull(t *testing.T) {
 		t.Fatal("关闭队列没有唤醒等待者")
 	}
 	q.push([]byte{1})
+}
+
+func TestIPv4SocketCanSendBroadcastAndMulticast(t *testing.T) {
+	conn, err := listenV4()
+	if err != nil {
+		t.Skipf("不能绑定 IPv4: %v", err)
+	}
+	defer conn.Close()
+	// 没有 SO_BROADCAST 时发往广播地址是 EACCES
+	for _, to := range []string{"255.255.255.255:9", "239.255.77.77:9"} {
+		if _, err := conn.WriteToUDPAddrPort([]byte("probe"), netip.MustParseAddrPort(to)); err != nil {
+			t.Errorf("发往 %s: %v", to, err)
+		}
+	}
+	if ttl, err := ipv4.NewPacketConn(conn).MulticastTTL(); err != nil || ttl != MulticastTTL {
+		t.Errorf("组播 TTL = %d, %v", ttl, err)
+	}
 }
 
 // open 在一对内存连接上启动 Serve，返回访问端这一头（已经读掉 Success 应答）。

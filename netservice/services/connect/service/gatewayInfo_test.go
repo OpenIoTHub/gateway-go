@@ -90,6 +90,9 @@ func TestGatewayInfo(t *testing.T) {
 	if _, ok := caps["desktop"]["endpoints"].([]interface{}); !ok {
 		t.Errorf("desktop 的 endpoints 应当是数组: %v", caps["desktop"])
 	}
+	if caps["datagram"]["broadcast"] != true || caps["datagram"]["multicast"] != true {
+		t.Errorf("datagram 应当声明 broadcast 与 multicast: %v", caps["datagram"])
+	}
 }
 
 func TestDisabledCapabilitiesAreNotListedNorServed(t *testing.T) {

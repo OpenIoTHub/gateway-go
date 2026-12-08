@@ -10,6 +10,7 @@ import (
 
 	"github.com/OpenIoTHub/utils/v2/models"
 	"github.com/OpenIoTHub/utils/v2/msg"
+	"golang.org/x/net/ipv4"
 )
 
 const (
@@ -21,13 +22,15 @@ const (
 	learnedZoneLimit = 1024
 	// interfacesMaxAge：网卡会变（Wi-Fi 重连、插拔网线），隔这么久重新读一次。
 	interfacesMaxAge = 30 * time.Second
+	// MulticastTTL：组播探测只发到本网段附近（§6.4 要求 1 到 4）。
+	MulticastTTL = 1
 )
 
 // Serve 处理一条 datagram 流：应答 Success 之后，流在两个方向上都是一连串的帧，
 // 直到任意一方关流。每个地址族一个 UDP 套接字，绑定通配地址和系统分配的端口，与这条流同生共死。
 func Serve(stream net.Conn, _ *models.NewService) error {
 	defer stream.Close()
-	v4, err4 := net.ListenUDP("udp4", &net.UDPAddr{})
+	v4, err4 := listenV4()
 	// "udp6" 的套接字只收发 IPv6：IPv4 的报文都走上面那个，来源不会是映射地址
 	v6, err6 := net.ListenUDP("udp6", &net.UDPAddr{})
 	if v4 == nil && v6 == nil {
@@ -78,6 +81,27 @@ func Serve(stream net.Conn, _ *models.NewService) error {
 			c.send(addr, payload)
 		}
 	}
+}
+
+// listenV4 绑定 IPv4 通配地址和系统分配的端口。套接字能发往广播和组播地址
+// （能力参数 broadcast、multicast）；选项设不上时照常作为单播套接字使用。
+func listenV4() (*net.UDPConn, error) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		return nil, err
+	}
+	if BroadcastSupported {
+		if raw, err := conn.SyscallConn(); err == nil {
+			var serr error
+			if err := raw.Control(func(fd uintptr) { serr = setBroadcast(fd) }); err != nil || serr != nil {
+				log.Println("datagram: cannot enable broadcast:", errors.Join(err, serr))
+			}
+		}
+	}
+	if err := ipv4.NewPacketConn(conn).SetMulticastTTL(MulticastTTL); err != nil {
+		log.Println("datagram: cannot set the multicast TTL:", err)
+	}
+	return conn, nil
 }
 
 // channel 是一条 datagram 流和它的套接字。
