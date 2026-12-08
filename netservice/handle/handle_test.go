@@ -358,9 +358,12 @@ func TestAccessLogTargetsCarryNoCredentials(t *testing.T) {
 			t.Fatalf("matter %s: target = %q, 期望 %q", config, target, want)
 		}
 	}
-	_, target, _ = accessOf(&models.NewService{Type: "datagram", Config: `{"future":1}`})
-	if target != "datagram" {
-		t.Fatal(target)
+	// datagram、ble、serialList 只有类型（§12.1）
+	for _, serviceType := range []string{"datagram", "ble", "serialList"} {
+		_, target, _ = accessOf(&models.NewService{Type: serviceType, Config: `{"future":1}`})
+		if target != serviceType {
+			t.Fatalf("%s: target = %q", serviceType, target)
+		}
 	}
 	if _, _, ok := accessOf(&models.Ping{}); ok {
 		t.Fatal("Ping 不应当记入访问日志")

@@ -83,6 +83,19 @@ func Register(p Provider) {
 	providers = append(providers, p)
 }
 
+// SetParams 换掉一项已登记能力的参数。内置能力的扩展请求（例如 serial 的 serialList）
+// 在自己的文件里声明参数，裁掉那个文件参数也就没有了。能力还没有登记时什么都不做。
+func SetParams(id string, params func() map[string]interface{}) {
+	mu.Lock()
+	defer mu.Unlock()
+	for i := range providers {
+		if providers[i].ID == id {
+			providers[i].Params = params
+			return
+		}
+	}
+}
+
 func find(id string) (Provider, bool) {
 	mu.RLock()
 	defer mu.RUnlock()
