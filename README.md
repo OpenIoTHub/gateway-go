@@ -107,7 +107,8 @@ Five capabilities go beyond port forwarding:
   unless `readonly` is set, change) what is in it.
 * `datagram` gives the client a UDP socket on the gateway host: it sends and receives whole datagrams to and from
   any number of LAN devices through one stream. Protocols that need this (Matter, CoAP, vendor protocols) can then be
-  spoken by the client itself.
+  spoken by the client itself. The client may ask for a fixed local port, for devices that answer to a well-known
+  port instead of the sender (Govee, WiZ); only one stream can hold a given port at a time.
 * `matter` browses the gateway's network for Matter devices (DNS-SD types `_matterc._udp` and `_matter._tcp`) and
   reports what they advertise. The gateway takes no part in commissioning or control and stores no Matter
   credentials: the client is the Matter controller and reaches the devices through `datagram`, so it needs both.
@@ -153,7 +154,8 @@ Five capabilities go beyond port forwarding:
   unless `readonly` is set, change) what is in it.
 * `datagram` gives the client a UDP socket on the gateway host: it sends and receives whole datagrams to and from
   any number of LAN devices through one stream. Protocols that need this (Matter, CoAP, vendor protocols) can then be
-  spoken by the client itself.
+  spoken by the client itself. The client may ask for a fixed local port, for devices that answer to a well-known
+  port instead of the sender (Govee, WiZ); only one stream can hold a given port at a time.
 * `matter` browses the gateway's network for Matter devices (DNS-SD types `_matterc._udp` and `_matter._tcp`) and
   reports what they advertise. The gateway takes no part in commissioning or control and stores no Matter
   credentials: the client is the Matter controller and reaches the devices through `datagram`, so it needs both.

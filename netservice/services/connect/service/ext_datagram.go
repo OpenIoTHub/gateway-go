@@ -13,7 +13,7 @@ func init() {
 	capability.Register(capability.Provider{
 		ID: capability.Datagram,
 		Params: func() map[string]interface{} {
-			return map[string]interface{}{"broadcast": datagram.BroadcastSupported, "multicast": true}
+			return map[string]interface{}{"broadcast": datagram.BroadcastSupported, "multicast": true, "bind": true}
 		},
 	})
 	RegisterExtension("datagram", capability.Datagram, datagram.Serve)

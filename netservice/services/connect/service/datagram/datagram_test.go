@@ -3,10 +3,14 @@ package datagram
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,7 +115,7 @@ func TestSendQueueDropsWhenFull(t *testing.T) {
 }
 
 func TestIPv4SocketCanSendBroadcastAndMulticast(t *testing.T) {
-	conn, err := listenV4()
+	conn, err := listenV4(0)
 	if err != nil {
 		t.Skipf("不能绑定 IPv4: %v", err)
 	}
@@ -127,22 +131,65 @@ func TestIPv4SocketCanSendBroadcastAndMulticast(t *testing.T) {
 	}
 }
 
-// open 在一对内存连接上启动 Serve，返回访问端这一头（已经读掉 Success 应答）。
-func open(t *testing.T) (net.Conn, chan error) {
+// start 在一对内存连接上用给定的 Config 启动 Serve，返回访问端这一头和读到的应答。
+func start(t *testing.T, config string) (net.Conn, chan error, *models.JsonResponse) {
 	t.Helper()
 	local, remote := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- Serve(remote, &models.NewService{Type: "datagram"}) }()
+	go func() { done <- Serve(remote, &models.NewService{Type: "datagram", Config: config}) }()
 	t.Cleanup(func() { local.Close() })
 	_ = local.SetDeadline(time.Now().Add(20 * time.Second))
 	m, err := msg.ReadMsg(local)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, ok := m.(*models.JsonResponse); !ok || r.Code != 0 || r.Msg != "Success" || r.Result != "{}" {
+	r, ok := m.(*models.JsonResponse)
+	if !ok {
 		t.Fatalf("应答 = %#v", m)
 	}
-	return local, done
+	return local, done, r
+}
+
+// openWith 用给定的 Config 打开一条流，返回访问端这一头（已经读掉 Success 应答）和应答里的 IPv4 端口。
+func openWith(t *testing.T, config string) (net.Conn, chan error, int) {
+	t.Helper()
+	stream, done, r := start(t, config)
+	var result struct {
+		Port *int `json:"port"`
+	}
+	if r.Code != 0 || r.Msg != "Success" || json.Unmarshal([]byte(r.Result), &result) != nil ||
+		result.Port == nil || *result.Port < 1 || *result.Port > 65535 {
+		t.Fatalf("应答 = %#v", r)
+	}
+	return stream, done, *result.Port
+}
+
+// open 打开一条不指定端口的流。
+func open(t *testing.T) (net.Conn, chan error) {
+	t.Helper()
+	stream, done, _ := openWith(t, "")
+	return stream, done
+}
+
+// refused 断言 Config 被拒绝：应答 Code:1、原因在 Msg、Serve 返回错误并关流。
+func refused(t *testing.T, config string) *models.JsonResponse {
+	t.Helper()
+	stream, done, r := start(t, config)
+	if r.Code != 1 || r.Msg == "" {
+		t.Fatalf("Config %s 的应答 = %#v", config, r)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("Config %s: Serve 应当返回错误", config)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("Config %s: 拒绝之后 Serve 没有结束", config)
+	}
+	if _, err := stream.Read(make([]byte, 1)); err == nil {
+		t.Fatalf("Config %s: 拒绝之后流没有被关掉", config)
+	}
+	return r
 }
 
 // echoPeer 是回环上的一个 UDP 对端：原样回显，并记下每个报文的来源端口。
@@ -194,7 +241,7 @@ func roundTrip(t *testing.T, stream net.Conn, to netip.AddrPort, payload []byte)
 func TestServeForwardsDatagrams(t *testing.T) {
 	a := startEcho(t, "udp4", "127.0.0.1:0")
 	b := startEcho(t, "udp4", "127.0.0.1:0")
-	stream, done := open(t)
+	stream, done, bound := openWith(t, "")
 
 	// 报文边界与内容原样保留；空报文也是一个报文
 	for _, size := range []int{1, 2, 0, 700, 1500, 9000} {
@@ -205,6 +252,10 @@ func TestServeForwardsDatagrams(t *testing.T) {
 	roundTrip(t, stream, b.addr(), []byte("to b"))
 	roundTrip(t, stream, a.addr(), []byte("to a again"))
 	port := <-a.sources
+	// 不给 port 时应答里是系统分配的那个端口
+	if port != bound {
+		t.Fatalf("源端口 %d，应答里的端口 %d", port, bound)
+	}
 	for i := 0; i < 6; i++ {
 		if got := <-a.sources; got != port {
 			t.Fatalf("到 a 的源端口从 %d 变成了 %d", port, got)
@@ -262,6 +313,166 @@ func TestServeIPv6(t *testing.T) {
 	// 同一个通道上 IPv4 照常可用，两个地址族各有自己的套接字
 	v4 := startEcho(t, "udp4", "127.0.0.1:0")
 	roundTrip(t, stream, v4.addr(), []byte("over ipv4"))
+}
+
+func TestBindPort(t *testing.T) {
+	for config, want := range map[string]int{
+		"":                        0,
+		"  ":                      0,
+		"{}":                      0,
+		"null":                    0,
+		`{"other":1}`:             0,
+		"not json":                0,
+		"[4002]":                  0,
+		`{"port":4002}`:           4002,
+		`{"port":1}`:              1,
+		`{"port":65535}`:          65535,
+		`{"port":4002.0}`:         4002,
+		`{"port":38900,"x":true}`: 38900,
+	} {
+		if got, err := bindPort(config); err != nil || got != want {
+			t.Errorf("bindPort(%q) = %d, %v，期望 %d", config, got, err, want)
+		}
+	}
+	for _, config := range []string{
+		`{"port":0}`, `{"port":-1}`, `{"port":65536}`, `{"port":1e10}`, `{"port":1e400}`, `{"port":4002.5}`,
+		`{"port":"4002"}`, `{"port":null}`, `{"port":true}`, `{"port":{}}`, `{"port":[4002]}`,
+	} {
+		if got, err := bindPort(config); err == nil {
+			t.Errorf("bindPort(%q) = %d，期望错误", config, got)
+		}
+	}
+}
+
+// freePort 找一个 IPv4 上空着的 UDP 端口；主机有 IPv6 时 IPv6 上也要空着。
+func freePort(t *testing.T) int {
+	t.Helper()
+	for i := 0; i < 20; i++ {
+		c4, err := net.ListenUDP("udp4", &net.UDPAddr{})
+		if err != nil {
+			t.Skipf("不能绑定 IPv4: %v", err)
+		}
+		port := c4.LocalAddr().(*net.UDPAddr).Port
+		c4.Close()
+		if c6, err := net.ListenUDP("udp6", &net.UDPAddr{Port: port}); err == nil {
+			c6.Close()
+			return port
+		}
+		probe, err := net.ListenUDP("udp6", &net.UDPAddr{})
+		if err != nil {
+			// 主机没有 IPv6
+			return port
+		}
+		probe.Close()
+	}
+	t.Fatal("找不到空着的 UDP 端口")
+	return 0
+}
+
+func waitDone(t *testing.T, done chan error) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("关流之后 Serve 没有结束")
+	}
+}
+
+func TestServeBindsRequestedPort(t *testing.T) {
+	port := freePort(t)
+	config := fmt.Sprintf(`{"port":%d}`, port)
+	stream, done, bound := openWith(t, config)
+	if bound != port {
+		t.Fatalf("应答里的端口 %d，要的是 %d", bound, port)
+	}
+
+	// 探测从这个端口发出；设备发往这个端口的报文（不一定是应答）都回到流里
+	peer := startEcho(t, "udp4", "127.0.0.1:0")
+	roundTrip(t, stream, peer.addr(), []byte("probe"))
+	if got := <-peer.sources; got != port {
+		t.Fatalf("源端口 %d，期望 %d", got, port)
+	}
+	if _, err := peer.conn.WriteToUDPAddrPort([]byte("push"), netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port))); err != nil {
+		t.Fatal(err)
+	}
+	if from, got, _, err := readFrame(stream, make([]byte, maxBody)); err != nil || from != peer.addr() || string(got) != "push" {
+		t.Fatalf("发往绑定端口的报文: %v %q %v", from, got, err)
+	}
+
+	// IPv6 绑在同一个端口上，和 IPv4 不冲突
+	if peer6, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback}); err == nil {
+		defer peer6.Close()
+		if _, err := peer6.WriteToUDPAddrPort([]byte("push6"), netip.AddrPortFrom(netip.IPv6Loopback(), uint16(port))); err != nil {
+			t.Fatal(err)
+		}
+		from, got, _, err := readFrame(stream, make([]byte, maxBody))
+		if err != nil || from != peer6.LocalAddr().(*net.UDPAddr).AddrPort() || string(got) != "push6" {
+			t.Fatalf("发往 IPv6 绑定端口的报文: %v %q %v", from, got, err)
+		}
+	}
+
+	// 同一端口的第二条流：Code:1、原因在 Msg、关流；第一条照常可用
+	if r := refused(t, config); !strings.Contains(r.Msg, strconv.Itoa(port)) {
+		t.Errorf("Msg 里应当有端口: %q", r.Msg)
+	}
+	roundTrip(t, stream, peer.addr(), []byte("still bound"))
+
+	// 第一条流关掉之后端口空出来
+	stream.Close()
+	waitDone(t, done)
+	again, done, bound := openWith(t, config)
+	if bound != port {
+		t.Fatalf("重新绑定: 应答里的端口 %d，要的是 %d", bound, port)
+	}
+	again.Close()
+	waitDone(t, done)
+}
+
+// IPv4 上端口被别的套接字占着：Code:1。只在 IPv6 上被占着：照常成功，只是 IPv6 不可用。
+func TestServeBindConflicts(t *testing.T) {
+	other, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		t.Skipf("不能绑定 IPv4: %v", err)
+	}
+	defer other.Close()
+	refused(t, fmt.Sprintf(`{"port":%d}`, other.LocalAddr().(*net.UDPAddr).Port))
+
+	other6, err := net.ListenUDP("udp6", &net.UDPAddr{})
+	if err != nil {
+		t.Skipf("不能绑定 IPv6: %v", err)
+	}
+	defer other6.Close()
+	port := other6.LocalAddr().(*net.UDPAddr).Port
+	if c4, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port}); err != nil {
+		t.Skipf("端口 %d 在 IPv4 上也被占着: %v", port, err)
+	} else {
+		c4.Close()
+	}
+	stream, _, bound := openWith(t, fmt.Sprintf(`{"port":%d}`, port))
+	if bound != port {
+		t.Fatalf("应答里的端口 %d，要的是 %d", bound, port)
+	}
+	// 发往 IPv6 的帧被丢弃，IPv4 照常
+	if _, err := stream.Write(encodeFrame(netip.MustParseAddrPort("[::1]:9"), []byte{1})); err != nil {
+		t.Fatal(err)
+	}
+	peer := startEcho(t, "udp4", "127.0.0.1:0")
+	roundTrip(t, stream, peer.addr(), []byte("ipv4 only"))
+}
+
+func TestServeRejectsBadPort(t *testing.T) {
+	for _, config := range []string{`{"port":0}`, `{"port":65536}`, `{"port":"4002"}`, `{"port":4002.5}`, `{"port":null}`} {
+		refused(t, config)
+	}
+}
+
+// 空串、没有 port、不是 JSON 对象的 Config 照旧：绑定系统分配的端口。
+func TestServeIgnoresConfigWithoutPort(t *testing.T) {
+	for _, config := range []string{"", "{}", `{"other":true}`, "not json"} {
+		stream, done, _ := openWith(t, config)
+		stream.Close()
+		waitDone(t, done)
+	}
 }
 
 func TestServeClosesOnShortFrame(t *testing.T) {

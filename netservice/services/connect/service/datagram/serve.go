@@ -1,10 +1,14 @@
 package datagram
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,19 +31,37 @@ const (
 )
 
 // Serve 处理一条 datagram 流：应答 Success 之后，流在两个方向上都是一连串的帧，
-// 直到任意一方关流。每个地址族一个 UDP 套接字，绑定通配地址和系统分配的端口，与这条流同生共死。
-func Serve(stream net.Conn, _ *models.NewService) error {
+// 直到任意一方关流。每个地址族一个 UDP 套接字，绑定通配地址和 Config 里的端口（没有给就由系统分配），
+// 与这条流同生共死。
+func Serve(stream net.Conn, service *models.NewService) error {
 	defer stream.Close()
-	v4, err4 := listenV4()
-	// "udp6" 的套接字只收发 IPv6：IPv4 的报文都走上面那个，来源不会是映射地址
-	v6, err6 := net.ListenUDP("udp6", &net.UDPAddr{})
+	port, err := bindPort(service.Config)
+	if err != nil {
+		_ = msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: err.Error()})
+		return err
+	}
+	v4, err4 := listenV4(port)
+	if port != 0 && v4 == nil {
+		// 指定了端口却绑不上：设备的应答收不到，这条流没有用
+		reason := fmt.Errorf("cannot bind UDP port %d: %w", port, err4)
+		_ = msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: reason.Error()})
+		return reason
+	}
+	// "udp6" 的套接字设了 IPV6_V6ONLY（net 包对 "udp6" 总是这样做）：只收发 IPv6，
+	// 和 IPv4 的同一端口不冲突，来源不会是映射地址。这个端口在 IPv6 上绑不上时只是 IPv6 不可用。
+	// 两个套接字都不设 SO_REUSEADDR / SO_REUSEPORT（net 包只给组播地址设）：端口被占用就是绑不上。
+	v6, err6 := net.ListenUDP("udp6", &net.UDPAddr{Port: port})
 	if v4 == nil && v6 == nil {
 		reason := errors.Join(err4, err6)
 		_ = msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "Failed", Result: "cannot open a UDP socket: " + reason.Error()})
 		return reason
 	}
 	c := &channel{stream: stream, v4: v4, v6: v6, queue: newSendQueue(), zones: map[netip.Addr]string{}}
-	if err := msg.WriteMsg(stream, &models.JsonResponse{Code: 0, Msg: "Success", Result: "{}"}); err != nil {
+	result := "{}"
+	if v4 != nil {
+		result = fmt.Sprintf(`{"port":%d}`, v4.LocalAddr().(*net.UDPAddr).Port)
+	}
+	if err := msg.WriteMsg(stream, &models.JsonResponse{Code: 0, Msg: "Success", Result: result}); err != nil {
 		c.close()
 		return err
 	}
@@ -83,10 +105,32 @@ func Serve(stream net.Conn, _ *models.NewService) error {
 	}
 }
 
-// listenV4 绑定 IPv4 通配地址和系统分配的端口。套接字能发往广播和组播地址
+// bindPort 取出 Config 里要绑定的本地端口（能力参数 bind）。Config 为空、不是 JSON 对象、
+// 或者没有 port 时返回 0，即由系统分配；port 不是 1–65535 的整数时返回错误。
+func bindPort(config string) (int, error) {
+	if strings.TrimSpace(config) == "" {
+		return 0, nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(config), &fields) != nil {
+		return 0, nil
+	}
+	raw, ok := fields["port"]
+	if !ok {
+		return 0, nil
+	}
+	// 字符串、布尔、对象解不进 float64；null 解完是 0
+	var port float64
+	if json.Unmarshal(raw, &port) != nil || port != math.Trunc(port) || port < 1 || port > 65535 {
+		return 0, errors.New("port must be an integer from 1 to 65535")
+	}
+	return int(port), nil
+}
+
+// listenV4 绑定 IPv4 通配地址和 port（0 表示由系统分配）。套接字能发往广播和组播地址
 // （能力参数 broadcast、multicast）；选项设不上时照常作为单播套接字使用。
-func listenV4() (*net.UDPConn, error) {
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
+func listenV4(port int) (*net.UDPConn, error) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,8 +91,8 @@ func TestGatewayInfo(t *testing.T) {
 	if _, ok := caps["desktop"]["endpoints"].([]interface{}); !ok {
 		t.Errorf("desktop 的 endpoints 应当是数组: %v", caps["desktop"])
 	}
-	if caps["datagram"]["broadcast"] != true || caps["datagram"]["multicast"] != true {
-		t.Errorf("datagram 应当声明 broadcast 与 multicast: %v", caps["datagram"])
+	if caps["datagram"]["broadcast"] != true || caps["datagram"]["multicast"] != true || caps["datagram"]["bind"] != true {
+		t.Errorf("datagram 应当声明 broadcast、multicast 与 bind: %v", caps["datagram"])
 	}
 }
 
@@ -127,8 +128,12 @@ func TestDatagramAndMatterCanBeDisabled(t *testing.T) {
 	if r := callService(t, "matter", `{"op":"discover","kinds":["ble"]}`); r.Code != 1 || r.Result != "Unknown service type" {
 		t.Errorf("matter 被关掉后应当按未知类型应答，得到 %+v", r)
 	}
-	if r := callService(t, "datagram", ""); r.Code != 0 || r.Result != "{}" {
+	if r := callService(t, "datagram", ""); r.Code != 0 || !strings.HasPrefix(r.Result, `{"port":`) {
 		t.Errorf("datagram = %+v", r)
+	}
+	// Config 原样交给 datagram
+	if r := callService(t, "datagram", `{"port":"4002"}`); r.Code != 1 || r.Msg == "" {
+		t.Errorf("datagram 的 port 不是整数: %+v", r)
 	}
 
 	withCapabilities(t, &gwmodels.CapabilitiesConfig{Disabled: []string{"datagram"}})
