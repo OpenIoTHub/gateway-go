@@ -98,7 +98,7 @@ operating system, hostname, uptime, and the list of capabilities this gateway cu
 list to show or hide features. Gateways older than this request keep working with new clients, and old clients keep
 working with new gateways; nothing in the configuration file is required.
 
-Four capabilities go beyond port forwarding:
+Five capabilities go beyond port forwarding:
 
 * `desktop` reports the remote-desktop services found on the gateway host (RDP on 3389, VNC on 5900), so the client
   can offer them without the user typing an address. Nothing is installed or started by the gateway.
@@ -111,13 +111,22 @@ Four capabilities go beyond port forwarding:
 * `matter` browses the gateway's network for Matter devices (DNS-SD types `_matterc._udp` and `_matter._tcp`) and
   reports what they advertise. The gateway takes no part in commissioning or control and stores no Matter
   credentials: the client is the Matter controller and reaches the devices through `datagram`, so it needs both.
+* `ble` lends the gateway's Bluetooth controller to the client (Linux with BlueZ only, listed only while a powered
+  controller is present): advertisements are forwarded as they are received, and the client opens GATT connections,
+  reads, writes and subscribes through one stream. The gateway does not pair and stores no Bluetooth keys. The user
+  running the gateway must be allowed to use BlueZ on the system D-Bus (usually the `bluetooth` group). Raw
+  advertisement bytes need `CAP_NET_ADMIN` (for example `AmbientCapabilities=CAP_NET_ADMIN` in the systemd unit, or
+  root with `--net=host` in Docker); without it the gateway rebuilds them from what BlueZ has parsed.
+
+The `serial` capability also lists the serial ports of the gateway host with their USB vendor and product ids
+(`serialList`), so the client can recognise Zigbee and Z-Wave sticks instead of asking for a port name.
 
 These, and any other non-core capability, can be switched off per gateway. All keys are optional; add them to
 `gateway-go.yaml` only when needed:
 
 ```yaml
 capabilities:
-    # ids: stcp udp ws ssh serial mdns portscan sysstatus ipv6 multicast tap tun p2p files desktop datagram matter
+    # ids: stcp udp ws ssh serial mdns portscan sysstatus ipv6 multicast tap tun p2p files desktop datagram matter ble
     disabled: [ssh, tap, tun]
     files:
         root: /srv/share
@@ -125,7 +134,7 @@ capabilities:
 ```
 
 A disabled capability is not advertised, and requests for it are refused the same way an unknown request is.
-To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop,nodatagram,nomatter`.
+To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop,nodatagram,nomatter,noble`.
 
 ## Gateway info and optional capabilities
 
@@ -134,7 +143,7 @@ operating system, hostname, uptime, and the list of capabilities this gateway cu
 list to show or hide features. Gateways older than this request keep working with new clients, and old clients keep
 working with new gateways; nothing in the configuration file is required.
 
-Four capabilities go beyond port forwarding:
+Five capabilities go beyond port forwarding:
 
 * `desktop` reports the remote-desktop services found on the gateway host (RDP on 3389, VNC on 5900), so the client
   can offer them without the user typing an address. Nothing is installed or started by the gateway.
@@ -147,13 +156,22 @@ Four capabilities go beyond port forwarding:
 * `matter` browses the gateway's network for Matter devices (DNS-SD types `_matterc._udp` and `_matter._tcp`) and
   reports what they advertise. The gateway takes no part in commissioning or control and stores no Matter
   credentials: the client is the Matter controller and reaches the devices through `datagram`, so it needs both.
+* `ble` lends the gateway's Bluetooth controller to the client (Linux with BlueZ only, listed only while a powered
+  controller is present): advertisements are forwarded as they are received, and the client opens GATT connections,
+  reads, writes and subscribes through one stream. The gateway does not pair and stores no Bluetooth keys. The user
+  running the gateway must be allowed to use BlueZ on the system D-Bus (usually the `bluetooth` group). Raw
+  advertisement bytes need `CAP_NET_ADMIN` (for example `AmbientCapabilities=CAP_NET_ADMIN` in the systemd unit, or
+  root with `--net=host` in Docker); without it the gateway rebuilds them from what BlueZ has parsed.
+
+The `serial` capability also lists the serial ports of the gateway host with their USB vendor and product ids
+(`serialList`), so the client can recognise Zigbee and Z-Wave sticks instead of asking for a port name.
 
 These, and any other non-core capability, can be switched off per gateway. All keys are optional; add them to
 `gateway-go.yaml` only when needed:
 
 ```yaml
 capabilities:
-    # ids: stcp udp ws ssh serial mdns portscan sysstatus ipv6 multicast tap tun p2p files desktop datagram matter
+    # ids: stcp udp ws ssh serial mdns portscan sysstatus ipv6 multicast tap tun p2p files desktop datagram matter ble
     disabled: [ssh, tap, tun]
     files:
         root: /srv/share
@@ -161,7 +179,7 @@ capabilities:
 ```
 
 A disabled capability is not advertised, and requests for it are refused the same way an unknown request is.
-To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop,nodatagram,nomatter`.
+To leave the code out of the binary altogether, build with `-tags nofiles,nodesktop,nodatagram,nomatter,noble`.
 
 ## Access log
 
