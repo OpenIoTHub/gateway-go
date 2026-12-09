@@ -43,12 +43,12 @@ func List() ([]Port, error) {
 	return ports, nil
 }
 
-// Serve 一次性应答串口列表，然后关流。
+// Serve 一次性应答串口列表，然后关流。Config 被忽略；枚举失败时 Code 为 1，Msg 写原因（§6.7）。
 func Serve(stream net.Conn, _ *models.NewService) error {
 	defer stream.Close()
 	ports, err := List()
 	if err != nil {
-		return msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "Failed", Result: err.Error()})
+		return msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: err.Error()})
 	}
 	body, err := json.Marshal(struct {
 		Ports []Port `json:"ports"`

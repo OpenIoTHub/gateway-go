@@ -59,6 +59,8 @@ type session struct {
 	scanning bool
 	conns    map[int]*connection
 	nextConn int
+	// peers 是这条流连着或正在连的地址
+	peers map[string]bool
 }
 
 func newSession(stream net.Conn, backend Backend) *session {
@@ -70,6 +72,7 @@ func newSession(stream net.Conn, backend Backend) *session {
 		ctx:     ctx,
 		cancel:  cancel,
 		conns:   map[int]*connection{},
+		peers:   map[string]bool{},
 	}
 }
 
@@ -146,13 +149,9 @@ func (s *session) dispatch(c *command) {
 	}
 }
 
+// scan 开始扫描。active 是最低要求：只能主动扫描的后端对 active:false 的流也主动扫描。
 func (s *session) scan(c *command) {
-	active, e := c.boolean("active", false)
-	if e != nil {
-		s.fail(c.id, e)
-		return
-	}
-	if err := s.backend.StartScan(s, active); err != nil {
+	if err := s.backend.StartScan(s, c.boolean("active", false)); err != nil {
 		s.fail(c.id, asError(err))
 		return
 	}
@@ -185,33 +184,37 @@ func (s *session) Advertisement(adv *Advertisement) {
 
 func (s *session) connect(c *command) {
 	address, e := c.address()
-	if e == nil {
-		var addressType string
-		addressType, e = c.addressType()
-		if e == nil {
-			var timeout int64
-			var present bool
-			timeout, present, e = c.integer("timeout")
-			if e == nil {
-				if !present || timeout <= 0 {
-					timeout = defaultConnectTimeout
-				}
-				if timeout > maxConnectTimeout {
-					timeout = maxConnectTimeout
-				}
-				s.startConnect(c.id, address, addressType, time.Duration(timeout)*time.Millisecond)
-				return
-			}
-		}
+	if e != nil {
+		s.fail(c.id, e)
+		return
 	}
-	s.fail(c.id, e)
+	addressType, e := c.addressType()
+	if e != nil {
+		s.fail(c.id, e)
+		return
+	}
+	timeout, ok := c.integer("timeout")
+	if !ok || timeout <= 0 {
+		timeout = defaultConnectTimeout
+	}
+	if timeout > maxConnectTimeout {
+		timeout = maxConnectTimeout
+	}
+	s.startConnect(c.id, address, addressType, time.Duration(timeout)*time.Millisecond)
 }
 
 // startConnect 在自己的协程里建立连接：连接最长要等 30 秒，其间这条流上的别的指令照常处理。
+// 这条流已经连着（或正在连）同一地址时回 busy；别的流连着同一地址时由后端共用底层连接。
 func (s *session) startConnect(id json.RawMessage, address, addressType string, timeout time.Duration) {
 	s.mu.Lock()
+	if s.peers[address] {
+		s.mu.Unlock()
+		s.fail(id, Errorf(CodeBusy, "this stream is already connected to %s", address))
+		return
+	}
+	s.peers[address] = true
 	s.nextConn++
-	conn := &connection{id: s.nextConn, s: s}
+	conn := &connection{id: s.nextConn, s: s, address: address}
 	s.mu.Unlock()
 	s.wg.Add(1)
 	go func() {
@@ -221,6 +224,9 @@ func (s *session) startConnect(id json.RawMessage, address, addressType string, 
 		timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 		cancel()
 		if err != nil {
+			s.mu.Lock()
+			delete(s.peers, address)
+			s.mu.Unlock()
 			if timedOut {
 				s.fail(id, Errorf(CodeTimeout, "no connection to %s within %v", address, timeout))
 			} else {
@@ -231,6 +237,7 @@ func (s *session) startConnect(id json.RawMessage, address, addressType string, 
 		s.mu.Lock()
 		if s.closed || conn.lost {
 			closed := s.closed
+			delete(s.peers, address)
 			s.mu.Unlock()
 			link.Close()
 			if !closed {
@@ -341,11 +348,16 @@ func (s *session) prepare(c *command) (func(*connection), *Error) {
 		if e != nil {
 			return nil, e
 		}
-		response, e := c.boolean("response", true)
-		if e != nil {
-			return nil, e
+		if len(value) > maxValue {
+			return nil, Errorf(CodeBadRequest, "value is %d bytes; an attribute value is at most %d", len(value), maxValue)
 		}
+		response := c.boolean("response", true)
 		return withTimeout(func(ctx context.Context, link Link) {
+			// 不要应答的写只有一个报文：放不进 MTU 的写不出去
+			if mtu := link.MTU(); !response && len(value) > mtu-3 {
+				s.fail(id, Errorf(CodeBadRequest, "a write without response carries at most %d bytes (mtu %d)", mtu-3, mtu))
+				return
+			}
 			if err := link.Write(ctx, handle, value, response); err != nil {
 				s.fail(id, asError(err))
 				return
@@ -361,10 +373,7 @@ func (s *session) prepare(c *command) (func(*connection), *Error) {
 		if e != nil {
 			return nil, e
 		}
-		indicate, e := c.boolean("indicate", false)
-		if e != nil {
-			return nil, e
-		}
+		indicate := c.boolean("indicate", false)
 		return withTimeout(func(ctx context.Context, link Link) {
 			if err := link.Subscribe(ctx, handle, enable, indicate); err != nil {
 				s.fail(id, asError(err))
@@ -429,9 +438,10 @@ func (s *session) sendFrame(frame []byte) {
 
 // connection 是一条流上的一条 GATT 连接。它的字段由 session.mu 保护。
 type connection struct {
-	id   int
-	s    *session
-	link Link
+	id      int
+	s       *session
+	address string
+	link    Link
 	// ops 是这条连接上排队的指令，连接建立之后才有
 	ops chan func()
 	// lost：对端或控制器已经断开了它（可能发生在连接还没建立完的时候）
@@ -455,6 +465,7 @@ func (c *connection) stopLocked() {
 	}
 	c.stopped = true
 	delete(c.s.conns, c.id)
+	delete(c.s.peers, c.address)
 	close(c.ops)
 }
 
@@ -489,7 +500,7 @@ func (c *connection) Disconnected(reason int) {
 type advEvent struct {
 	Event        string  `json:"event"`
 	Address      string  `json:"address"`
-	AddressType  string  `json:"addressType"`
+	AddressType  string  `json:"addressType,omitempty"`
 	RSSI         int     `json:"rssi"`
 	Data         string  `json:"data"`
 	ScanResponse *string `json:"scanResponse,omitempty"`

@@ -70,15 +70,16 @@ func TestParseCommand(t *testing.T) {
 		}
 	}
 
-	c, _ = parseCommand([]byte(`{"id":1,"active":"yes","enable":null,"handle":0,"value":"0A0b","bad":"0g","address":"aa:bb:cc:dd:ee:ff","addressType":"static","timeout":2.5}`))
-	if _, e := c.boolean("active", false); e == nil || e.Code != CodeBadRequest {
-		t.Errorf("active 不是 bool: %v", e)
+	// 值类型不对的字段按字段缺失处理（§6.6）：可选的取缺省值，必填的回 bad_request
+	c, _ = parseCommand([]byte(`{"id":1,"active":"yes","response":0,"enable":null,"handle":0,"value":"0A0b","bad":"0g","address":"aa:bb:cc:dd:ee:ff","addressType":"static","timeout":2.5,"conn":"1"}`))
+	if c.boolean("active", false) {
+		t.Error("active 不是 bool 时应当按缺省的 false")
 	}
-	if v, e := c.boolean("response", true); e != nil || !v {
-		t.Errorf("缺省的 response: %v %v", v, e)
+	if !c.boolean("response", true) {
+		t.Error("response 不是 bool 时应当按缺省的 true")
 	}
-	if _, e := c.requiredBool("enable"); e == nil {
-		t.Error("enable 是 null 应当是 bad_request")
+	if _, e := c.requiredBool("enable"); e == nil || e.Code != CodeBadRequest {
+		t.Errorf("enable 是 null 应当按缺失回 bad_request: %v", e)
 	}
 	if _, e := c.requiredBool("indicate"); e == nil {
 		t.Error("缺少必填的 bool 应当是 bad_request")
@@ -95,14 +96,26 @@ func TestParseCommand(t *testing.T) {
 	if a, e := c.address(); e != nil || a != "AA:BB:CC:DD:EE:FF" {
 		t.Errorf("address = %q %v", a, e)
 	}
-	if _, e := c.addressType(); e == nil {
+	if _, e := c.addressType(); e == nil || e.Code != CodeBadRequest {
 		t.Error("addressType 只能是 public / random")
 	}
-	if _, _, e := c.integer("timeout"); e == nil {
-		t.Error("timeout 不是整数应当是 bad_request")
+	if _, ok := c.integer("timeout"); ok {
+		t.Error("timeout 不是整数应当按缺失处理")
 	}
 	if _, e := c.conn(); e == nil || e.Code != CodeBadRequest {
-		t.Errorf("缺少 conn: %v", e)
+		t.Errorf("conn 是字符串应当按缺失回 bad_request: %v", e)
+	}
+
+	// addressType 可以省略，类型不对也按省略处理
+	for _, body := range []string{`{"id":1}`, `{"id":1,"addressType":4}`, `{"id":1,"addressType":null}`} {
+		c, _ = parseCommand([]byte(body))
+		if typ, e := c.addressType(); e != nil || typ != "" {
+			t.Errorf("%s: addressType = %q %v", body, typ, e)
+		}
+	}
+	c, _ = parseCommand([]byte(`{"id":1,"addressType":"random"}`))
+	if typ, e := c.addressType(); e != nil || typ != AddressRandom {
+		t.Errorf("addressType = %q %v", typ, e)
 	}
 }
 

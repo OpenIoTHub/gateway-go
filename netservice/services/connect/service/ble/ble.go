@@ -29,6 +29,14 @@ func Active() bool {
 	return false
 }
 
+// Raw 是能力参数 raw：adv 的 data 是不是原始字节。
+func Raw() bool {
+	if b := platformBackend(); b != nil {
+		return b.Raw()
+	}
+	return false
+}
+
 // Serve 处理 NewService{Type:"ble"}。Config 目前没有定义字段，忽略。
 func Serve(stream net.Conn, _ *models.NewService) error {
 	b := platformBackend()

@@ -21,6 +21,10 @@ func TestBLECapabilityFollowsController(t *testing.T) {
 		if caps["ble"]["connections"] != float64(ble.Connections()) || caps["ble"]["active"] != ble.Active() {
 			t.Fatalf("ble 的参数 = %v", caps["ble"])
 		}
+		// raw 只在 data 确实是原始字节时报，否则省略（缺省 false）
+		if raw, ok := caps["ble"]["raw"]; ble.Raw() != ok || (ok && raw != true) {
+			t.Fatalf("ble 的 raw = %v, ble.Raw() = %v", caps["ble"], ble.Raw())
+		}
 	}
 
 	withCapabilities(t, &gwmodels.CapabilitiesConfig{Disabled: []string{"ble"}})

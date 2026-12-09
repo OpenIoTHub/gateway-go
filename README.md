@@ -116,7 +116,8 @@ Five capabilities go beyond port forwarding:
   reads, writes and subscribes through one stream. The gateway does not pair and stores no Bluetooth keys. The user
   running the gateway must be allowed to use BlueZ on the system D-Bus (usually the `bluetooth` group). Raw
   advertisement bytes need `CAP_NET_ADMIN` (for example `AmbientCapabilities=CAP_NET_ADMIN` in the systemd unit, or
-  root with `--net=host` in Docker); without it the gateway rebuilds them from what BlueZ has parsed.
+  root with `--net=host` in Docker), and the capability then reports `raw: true`; without it the gateway rebuilds
+  them from what BlueZ has parsed.
 
 The `serial` capability also lists the serial ports of the gateway host with their USB vendor and product ids
 (`serialList`), so the client can recognise Zigbee and Z-Wave sticks instead of asking for a port name.
@@ -161,7 +162,8 @@ Five capabilities go beyond port forwarding:
   reads, writes and subscribes through one stream. The gateway does not pair and stores no Bluetooth keys. The user
   running the gateway must be allowed to use BlueZ on the system D-Bus (usually the `bluetooth` group). Raw
   advertisement bytes need `CAP_NET_ADMIN` (for example `AmbientCapabilities=CAP_NET_ADMIN` in the systemd unit, or
-  root with `--net=host` in Docker); without it the gateway rebuilds them from what BlueZ has parsed.
+  root with `--net=host` in Docker), and the capability then reports `raw: true`; without it the gateway rebuilds
+  them from what BlueZ has parsed.
 
 The `serial` capability also lists the serial ports of the gateway host with their USB vendor and product ids
 (`serialList`), so the client can recognise Zigbee and Z-Wave sticks instead of asking for a port name.

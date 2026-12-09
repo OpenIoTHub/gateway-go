@@ -156,7 +156,8 @@ func TestServe(t *testing.T) {
 		t.Fatalf("期望 JsonResponse，得到 %T", m)
 	}
 	if !Supported {
-		if r.Code != 1 || r.Msg != "Failed" {
+		// 枚举失败：Code 1，Msg 写原因（§6.7）
+		if r.Code != 1 || r.Msg == "" || r.Msg == "Success" {
 			t.Fatalf("不支持的平台应当回失败: %+v", r)
 		}
 		return

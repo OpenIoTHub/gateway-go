@@ -44,6 +44,30 @@ func TestAdvFromProps(t *testing.T) {
 	}
 }
 
+type recordingScanner struct{ advs []*Advertisement }
+
+func (r *recordingScanner) Advertisement(adv *Advertisement) { r.advs = append(r.advs, adv) }
+
+// 单独到来的扫描应答：这个地址还没有广播时 data 为 ""，否则配上最近一份广播（§6.6）；
+// 广播里的地址类型记下来，connect 省略 addressType 时用。
+func TestPublishPairsScanResponses(t *testing.T) {
+	b := newBlueZ()
+	sc := &recordingScanner{}
+	b.scanners[sc] = true
+	b.publish(&Advertisement{Address: "C0:00:00:00:00:01", AddressType: AddressRandom, Data: []byte{}, ScanResponse: []byte{0x0a}})
+	b.publish(&Advertisement{Address: "C0:00:00:00:00:01", AddressType: AddressRandom, Data: []byte{0x02, 0x01, 0x06}})
+	b.publish(&Advertisement{Address: "C0:00:00:00:00:01", AddressType: AddressRandom, Data: []byte{}, ScanResponse: []byte{0x0b}})
+	if len(sc.advs) != 3 {
+		t.Fatalf("收到 %d 条", len(sc.advs))
+	}
+	if len(sc.advs[0].Data) != 0 || hex.EncodeToString(sc.advs[2].Data) != "020106" || hex.EncodeToString(sc.advs[2].ScanResponse) != "0b" {
+		t.Fatalf("advs = %+v %+v", sc.advs[0], sc.advs[2])
+	}
+	if got := b.seen["C0:00:00:00:00:01"].addressType; got != AddressRandom {
+		t.Fatalf("记下的地址类型 = %q", got)
+	}
+}
+
 func TestPickAdapter(t *testing.T) {
 	objs := map[dbus.ObjectPath]map[string]map[string]dbus.Variant{
 		"/org/bluez/hci0":                       {ifaceAdapter: {"Powered": dbus.MakeVariant(false)}},

@@ -11,12 +11,15 @@ type Backend interface {
 	Connections() int
 	// Active 报告是否支持主动扫描。
 	Active() bool
+	// Raw 报告 adv 的 Data 是不是空中收到的原始字节（能力参数 raw）；false 表示是按解析后的字段重新编的。
+	Raw() bool
 	// StartScan 让 sc 开始收到广播；同一个 sc 再次调用时只更新扫描方式。
 	StartScan(sc Scanner, active bool) error
 	// StopScan 停止交给 sc 广播；sc 没有在扫描时什么都不做。
 	StopScan(sc Scanner)
-	// Connect 建立一条 GATT 连接。ctx 到期时放弃并返回 ctx 的错误。
-	// 连接建立之后，这条连接上的通知与断开交给 events。
+	// Connect 建立一条 GATT 连接。addressType 为 "" 时由后端决定（最近一次广播里的类型或协议栈的判断）。
+	// ctx 到期时放弃并返回 ctx 的错误。连接建立之后，这条连接上的通知与断开交给 events。
+	// 别的流连着同一地址时可以共用底层连接。
 	Connect(ctx context.Context, address, addressType string, events LinkEvents) (Link, error)
 }
 
@@ -50,7 +53,7 @@ type Link interface {
 
 // Advertisement 是收到的一次广播。
 type Advertisement struct {
-	// Address 是大写、冒号分隔的地址，AddressType 是 public 或 random。
+	// Address 是大写、冒号分隔的地址，AddressType 是 public 或 random（不知道时为 ""，事件里省略）。
 	Address     string
 	AddressType string
 	RSSI        int

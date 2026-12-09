@@ -73,6 +73,9 @@ type bluez struct {
 	rawTried bool
 	cache    map[dbus.ObjectPath]map[string]dbus.Variant
 	fetching map[dbus.ObjectPath]bool
+	// seen 记着每个地址最近一次广播的地址类型与数据：connect 省略 addressType 时用前者，
+	// 单独到来的扫描应答配上后者（§6.6）
+	seen map[string]seenAdv
 	// devices 是本网关建立的 GATT 连接（所有流合计），键是设备的对象路径
 	devices map[dbus.ObjectPath]*device
 	// reasons 是 Device1.Disconnected 信号带来的断开原因，等 Connected 变成 false 时取走
@@ -87,13 +90,22 @@ func newBlueZ() *bluez {
 		scanners:  map[Scanner]bool{},
 		cache:     map[dbus.ObjectPath]map[string]dbus.Variant{},
 		fetching:  map[dbus.ObjectPath]bool{},
+		seen:      map[string]seenAdv{},
 		devices:   map[dbus.ObjectPath]*device{},
 		reasons:   map[dbus.ObjectPath]int{},
 		notifying: map[dbus.ObjectPath]*subscription{},
 	}
 }
 
-// device 是一条到某个设备的 GATT 连接，同一网关的多条流（或一条流的多个 conn）共用。
+type seenAdv struct {
+	addressType string
+	data        []byte
+}
+
+// seenLimit 是 seen 记录的地址数上限，满了清空重来。
+const seenLimit = 4096
+
+// device 是一条到某个设备的 GATT 连接，几条流同时连同一设备时共用。
 type device struct {
 	path    dbus.ObjectPath
 	address string
@@ -145,6 +157,8 @@ type attr struct {
 	iface string
 	uuid  string
 	flags []string
+	// cccd：特征有客户端特征配置描述符（没有就订阅不了）
+	cccd bool
 }
 
 type attrTable struct {
@@ -164,6 +178,16 @@ func (b *bluez) Connections() int { return defaultConnections }
 
 // Active 实现 Backend：BlueZ 的 StartDiscovery 就是主动扫描。
 func (b *bluez) Active() bool { return true }
+
+// Raw 实现 Backend：mgmt 套接字能用时 data 是原始字节，退回 Device1 属性时不是。
+func (b *bluez) Raw() bool {
+	if _, _, err := b.state(); err != nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.raw != nil
+}
 
 // state 返回 D-Bus 连接与当前控制器，必要时（重新）连接 D-Bus、查找控制器。
 // 连接活着的时候，控制器的增减与开关由信号更新，不用每次查询。
@@ -236,6 +260,10 @@ func (b *bluez) probe() {
 		perr = errors.New("no Bluetooth controller")
 	}
 	b.setProbe(conn, adapter, powered, perr)
+	if adapter != "" {
+		// 在列出能力之前就要知道能不能拿到原始字节（能力参数 raw）
+		b.openRaw(adapter)
+	}
 }
 
 func (b *bluez) setProbe(conn *dbus.Conn, adapter dbus.ObjectPath, powered bool, err error) {
@@ -437,6 +465,8 @@ func (b *bluez) adapterAdded(p dbus.ObjectPath, props map[string]dbus.Variant) {
 	b.probedAt, b.probeErr = time.Now(), nil
 	resume := powered && len(b.scanners) > 0 && !b.discovering
 	b.mu.Unlock()
+	// 控制器是后来才出现的：现在就确定能不能拿到原始字节（能力参数 raw）
+	go b.openRaw(p)
 	if resume {
 		go b.resumeDiscovery()
 	}
@@ -574,6 +604,10 @@ func (b *bluez) startDiscovery(conn *dbus.Conn, adapter dbus.ObjectPath) error {
 
 // openRaw 打开 mgmt 套接字（每个进程试一次）。权限不够或内核不支持时广播改由 Device1 属性拼出。
 func (b *bluez) openRaw(adapter dbus.ObjectPath) {
+	index := adapterIndex(string(adapter))
+	if index < 0 {
+		return
+	}
 	b.mu.Lock()
 	if b.rawTried {
 		b.mu.Unlock()
@@ -581,10 +615,6 @@ func (b *bluez) openRaw(adapter dbus.ObjectPath) {
 	}
 	b.rawTried = true
 	b.mu.Unlock()
-	index := adapterIndex(string(adapter))
-	if index < 0 {
-		return
-	}
 	m, err := openMgmt(uint16(index))
 	if err != nil {
 		log.Printf("ble: raw advertisements are not available (%v); rebuilding them from BlueZ properties", err)
@@ -611,8 +641,20 @@ func (b *bluez) openRaw(adapter dbus.ObjectPath) {
 	}()
 }
 
-// publish 把一次广播交给每一条在扫描的流。
+// publish 把一次广播交给每一条在扫描的流。单独到来的扫描应答配上这个地址最近一份广播（§6.6）。
 func (b *bluez) publish(adv *Advertisement) {
+	b.mu.Lock()
+	if len(b.seen) >= seenLimit {
+		b.seen = map[string]seenAdv{}
+	}
+	if len(adv.Data) == 0 && adv.ScanResponse != nil {
+		if last, ok := b.seen[adv.Address]; ok {
+			adv.Data = last.data
+		}
+	} else {
+		b.seen[adv.Address] = seenAdv{addressType: adv.AddressType, data: adv.Data}
+	}
+	b.mu.Unlock()
 	if !b.dedup.fresh(adv) {
 		return
 	}
@@ -805,6 +847,12 @@ func (b *bluez) Connect(ctx context.Context, address, addressType string, events
 		return nil, Errorf(CodeFailed, "%s", err.Error())
 	}
 	p := dbus.ObjectPath(devicePath(string(adapter), address))
+	if addressType == "" {
+		// 省略时用最近一次广播里的类型；BlueZ 已经认识这个设备时它自己知道，用不着
+		b.mu.Lock()
+		addressType = b.seen[address].addressType
+		b.mu.Unlock()
+	}
 	for {
 		b.mu.Lock()
 		dev := b.devices[p]
@@ -880,6 +928,10 @@ func (b *bluez) connectDevice(ctx context.Context, conn *dbus.Conn, adapter dbus
 	connected, err := getBool(ctx, obj, ifaceDevice, "Connected")
 	switch {
 	case err != nil && isDBusError(err, "org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownMethod", "org.freedesktop.DBus.Error.InvalidArgs"):
+		if addressType == "" {
+			// ConnectDevice 不给类型时按经典蓝牙连
+			return Errorf(CodeFailed, "the address type of %s is unknown; scan for it first or give addressType", dev.address)
+		}
 		params := map[string]dbus.Variant{"Address": dbus.MakeVariant(dev.address), "AddressType": dbus.MakeVariant(addressType)}
 		var created dbus.ObjectPath
 		err := conn.Object(bluezName, adapter).CallWithContext(ctx, ifaceAdapter+".ConnectDevice", 0, params).Store(&created)
@@ -986,6 +1038,7 @@ func (b *bluez) linkLost(p dbus.ObjectPath) {
 
 // loadAttrs 从 BlueZ 的对象树里读出一个设备的 GATT 数据库。句柄取自对象路径：
 // 服务是起始句柄，特征是声明的句柄（特征值 = 声明 + 1），描述符就是它自己的句柄。
+// 只列主服务（§6.6），次服务里的属性也就不能按句柄访问。
 // 被 BlueZ 插件占用的服务（例如电池服务 0x180F）BlueZ 默认不导出，这里也就看不到。
 func loadAttrs(ctx context.Context, conn *dbus.Conn, devPath dbus.ObjectPath) (*attrTable, error) {
 	objs, err := managedObjects(ctx, conn)
@@ -1010,6 +1063,9 @@ func loadAttrs(ctx context.Context, conn *dbus.Conn, devPath dbus.ObjectPath) (*
 			continue
 		}
 		if props, ok := ifaces[ifaceGattSvc]; ok {
+			if primary, ok := props["Primary"].Value().(bool); ok && !primary {
+				continue
+			}
 			if h, ok := handleFromPath(string(p), "service"); ok {
 				u, _ := props["UUID"].Value().(string)
 				services[p] = &svcInfo{Service: Service{UUID: normalizeUUID(u), Start: h, End: h}}
@@ -1053,6 +1109,11 @@ func loadAttrs(ctx context.Context, conn *dbus.Conn, devPath dbus.ObjectPath) (*
 		u, _ := props["UUID"].Value().(string)
 		c.Descriptors = append(c.Descriptors, Descriptor{UUID: normalizeUUID(u), Handle: h})
 		table.byHandle[h] = attr{path: p, iface: ifaceGattDesc, uuid: normalizeUUID(u)}
+		if normalizeUUID(u) == cccdUUID {
+			a := table.byHandle[c.Handle]
+			a.cccd = true
+			table.byHandle[c.Handle] = a
+		}
 	}
 	for _, svc := range services {
 		sort.Slice(svc.chars, func(i, j int) bool { return svc.chars[i].Handle < svc.chars[j].Handle })
@@ -1164,8 +1225,9 @@ func (l *link) Write(ctx context.Context, handle uint16, value []byte, withRespo
 	return nil
 }
 
-// Subscribe 实现 Link。只有通知的特征用 AcquireNotify（通知经一个套接字到达，读值不会被当成通知）；
-// 要指示、或者 AcquireNotify 不可用时用 StartNotify。两样都支持的特征 BlueZ 总是选通知。
+// Subscribe 实现 Link。indicate 只是偏好（§6.6）：不要指示、特征又能通知时用 AcquireNotify
+// （通知经一个套接字到达，读值不会被当成通知）；其余情况或 AcquireNotify 不可用时用 StartNotify。
+// 两样都支持的特征 BlueZ 总是选通知，选不了指示。
 func (l *link) Subscribe(ctx context.Context, handle uint16, enable, indicate bool) error {
 	a, conn, err := l.lookup(ctx, handle)
 	if err != nil {
@@ -1184,6 +1246,9 @@ func (l *link) Subscribe(ctx context.Context, handle uint16, enable, indicate bo
 	canNotify, canIndicate := hasFlag(a.flags, "notify"), hasFlag(a.flags, "indicate")
 	if !canNotify && !canIndicate {
 		return Errorf(CodeFailed, "characteristic 0x%04x supports neither notify nor indicate", handle)
+	}
+	if !a.cccd {
+		return Errorf(CodeFailed, "characteristic 0x%04x has no client characteristic configuration descriptor", handle)
 	}
 	b := l.b
 	b.mu.Lock()

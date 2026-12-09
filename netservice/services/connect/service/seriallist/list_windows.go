@@ -34,6 +34,7 @@ const (
 
 // listPorts 用 SetupAPI 列出"端口"和"调制解调器"两类设备里的 COM 口：
 // 端口名在设备的注册表键 PortName 里，USB 的 VID / PID / 序列号从设备实例 ID 里解析。
+// description 是设备报告的产品字符串，没有时用驱动给的设备名。
 // Windows 不经集线器读描述符就拿不到 USB 的厂商字符串，manufacturer 为 ""。
 func listPorts() ([]Port, error) {
 	seen := map[string]bool{}
@@ -96,6 +97,12 @@ func listClass(guid *windows.GUID, seen map[string]bool) ([]Port, error) {
 		if port.VID != "" {
 			if desc, err := windows.SetupDiGetDeviceProperty(set, data, &devpkeyBusReportedDeviceDesc); err == nil {
 				port.Description, _ = desc.(string)
+			}
+			if port.Description == "" {
+				// 设备没有报告产品字符串：用驱动给的设备名（§6.7 允许）
+				if desc, err := set.DeviceRegistryProperty(data, windows.SPDRP_DEVICEDESC); err == nil {
+					port.Description, _ = desc.(string)
+				}
 			}
 		}
 		ports = append(ports, port)

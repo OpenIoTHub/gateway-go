@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,8 @@ type fakeBackend struct {
 	readyErr error
 	scanners map[Scanner]bool
 	links    []*fakeLink
+	// types 是每次 Connect 收到的 addressType
+	types []string
 }
 
 func newFakeBackend() *fakeBackend {
@@ -31,6 +34,7 @@ func newFakeBackend() *fakeBackend {
 func (f *fakeBackend) Ready() error     { return f.readyErr }
 func (f *fakeBackend) Connections() int { return 3 }
 func (f *fakeBackend) Active() bool     { return true }
+func (f *fakeBackend) Raw() bool        { return false }
 
 func (f *fakeBackend) StartScan(sc Scanner, _ bool) error {
 	f.mu.Lock()
@@ -59,7 +63,10 @@ func (f *fakeBackend) advertise(adv *Advertisement) {
 	}
 }
 
-func (f *fakeBackend) Connect(ctx context.Context, address, _ string, events LinkEvents) (Link, error) {
+func (f *fakeBackend) Connect(ctx context.Context, address, addressType string, events LinkEvents) (Link, error) {
+	f.mu.Lock()
+	f.types = append(f.types, addressType)
+	f.mu.Unlock()
 	if address == slowAddress {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -69,6 +76,12 @@ func (f *fakeBackend) Connect(ctx context.Context, address, _ string, events Lin
 	f.links = append(f.links, l)
 	f.mu.Unlock()
 	return l, nil
+}
+
+func (f *fakeBackend) connectTypes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.types...)
 }
 
 func (f *fakeBackend) link(i int) *fakeLink {
@@ -257,6 +270,12 @@ func TestScanForwardsAdvertisements(t *testing.T) {
 	if adv["data"] != "" || adv["scanResponse"] != "ab" || adv["connectable"] != false || adv["id"] != nil {
 		t.Fatalf("adv = %v", adv)
 	}
+	// 不知道地址类型时省略 addressType
+	backend.advertise(&Advertisement{Address: "C0:00:00:00:00:02", RSSI: 127, Data: []byte{0x02, 0x01, 0x06}, Connectable: true})
+	adv = next(t, stream)
+	if _, ok := adv["addressType"]; ok || adv["rssi"] != float64(127) {
+		t.Fatalf("adv = %v", adv)
+	}
 	expectOK(t, call(t, stream, map[string]interface{}{"id": 2, "op": "stopScan"}))
 	if backend.scanning() != 0 {
 		t.Fatal("stopScan 之后不应当在扫描")
@@ -273,9 +292,9 @@ func TestBadRequests(t *testing.T) {
 	}{
 		{map[string]interface{}{"id": 1, "op": "pair"}, CodeBadRequest},
 		{map[string]interface{}{"id": 2}, CodeBadRequest},
-		{map[string]interface{}{"id": 3, "op": "scan", "active": "yes"}, CodeBadRequest},
+		{map[string]interface{}{"id": 3, "op": "read", "conn": "1", "handle": 3}, CodeBadRequest},
 		{map[string]interface{}{"id": 4, "op": "connect", "address": "AA-BB-CC-DD-EE-FF", "addressType": "public"}, CodeBadRequest},
-		{map[string]interface{}{"id": 5, "op": "connect", "address": "AA:BB:CC:DD:EE:FF"}, CodeBadRequest},
+		{map[string]interface{}{"id": 5, "op": "connect", "address": "AA:BB:CC:DD:EE:FF", "addressType": "static"}, CodeBadRequest},
 		{map[string]interface{}{"id": 6, "op": "read", "conn": 1}, CodeBadRequest},
 		{map[string]interface{}{"id": 7, "op": "read", "conn": 1, "handle": 3}, CodeNotConnected},
 		{map[string]interface{}{"id": 8, "op": "read", "handle": 3}, CodeBadRequest},
@@ -294,6 +313,56 @@ func TestBadRequests(t *testing.T) {
 	if m := next(t, stream); m["id"] != nil || m["error"] != CodeBadRequest {
 		t.Fatalf("id 不是整数: %v", m)
 	}
+	// 可选字段的值类型不对时按缺失处理：active 按 false，照常扫描
+	expectOK(t, call(t, stream, map[string]interface{}{"id": 20, "op": "scan", "active": "yes"}))
+}
+
+func TestConnectRules(t *testing.T) {
+	backend := newFakeBackend()
+	stream, _ := open(t, backend)
+	// addressType 可以省略，交给后端决定
+	expectOK(t, call(t, stream, map[string]interface{}{"id": 1, "op": "connect", "address": "A4:C1:38:00:11:22", "timeout": "soon"}))
+	// 同一条流再连同一地址：busy（地址的大小写不同也是同一个）
+	expectError(t, call(t, stream, map[string]interface{}{"id": 2, "op": "connect", "address": "a4:c1:38:00:11:22", "addressType": "public"}), CodeBusy)
+	// 别的地址照常
+	expectOK(t, call(t, stream, map[string]interface{}{"id": 3, "op": "connect", "address": "A4:C1:38:00:11:23", "addressType": "random"}))
+	if types := backend.connectTypes(); len(types) != 2 || types[0] != "" || types[1] != AddressRandom {
+		t.Fatalf("后端收到的 addressType = %q", types)
+	}
+	// 断开之后可以再连
+	expectOK(t, call(t, stream, map[string]interface{}{"id": 4, "op": "disconnect", "conn": 1}))
+	r := call(t, stream, map[string]interface{}{"id": 5, "op": "connect", "address": "A4:C1:38:00:11:22"})
+	expectOK(t, r)
+	if r["conn"] != float64(3) {
+		t.Fatalf("重新连接 = %v", r)
+	}
+	// 对端断开之后也可以再连
+	backend.link(2).events.Disconnected(0x08)
+	if ev := next(t, stream); ev["event"] != "disconnected" || ev["conn"] != float64(3) {
+		t.Fatalf("disconnected = %v", ev)
+	}
+	expectOK(t, call(t, stream, map[string]interface{}{"id": 6, "op": "connect", "address": "A4:C1:38:00:11:22"}))
+	// 连接没成功（超时）的地址不算连着
+	expectError(t, call(t, stream, map[string]interface{}{"id": 7, "op": "connect", "address": slowAddress, "timeout": 50}), CodeTimeout)
+	expectError(t, call(t, stream, map[string]interface{}{"id": 8, "op": "connect", "address": slowAddress, "timeout": 50}), CodeTimeout)
+
+	// 另一条流连同一地址：后端可以共用底层连接，不是 busy
+	other, _ := open(t, backend)
+	expectOK(t, call(t, other, map[string]interface{}{"id": 1, "op": "connect", "address": "A4:C1:38:00:11:22"}))
+}
+
+func TestWriteLimits(t *testing.T) {
+	stream, _ := open(t, newFakeBackend())
+	expectOK(t, call(t, stream, map[string]interface{}{"id": 1, "op": "connect", "address": "A4:C1:38:00:11:22", "addressType": "public"}))
+	value := func(n int) string { return strings.Repeat("ab", n) }
+	// 属性值最长 512 字节
+	expectOK(t, call(t, stream, map[string]interface{}{"id": 2, "op": "write", "conn": 1, "handle": 3, "value": value(512)}))
+	expectError(t, call(t, stream, map[string]interface{}{"id": 3, "op": "write", "conn": 1, "handle": 3, "value": value(513)}), CodeBadRequest)
+	// 不要应答的写放不进 mtu - 3（fakeLink 的 mtu 是 247）
+	expectOK(t, call(t, stream, map[string]interface{}{"id": 4, "op": "write", "conn": 1, "handle": 3, "value": value(244), "response": false}))
+	expectError(t, call(t, stream, map[string]interface{}{"id": 5, "op": "write", "conn": 1, "handle": 3, "value": value(245), "response": false}), CodeBadRequest)
+	// response 的类型不对时按缺省的 true：长的写照常
+	expectOK(t, call(t, stream, map[string]interface{}{"id": 6, "op": "write", "conn": 1, "handle": 3, "value": value(245), "response": "no"}))
 }
 
 func TestGATTOperations(t *testing.T) {

@@ -38,6 +38,9 @@ const (
 	attInvalidValueLength = 0x0d
 )
 
+// maxValue 是 ATT 属性值的最大长度（Core Spec Vol 3 Part F 3.2.9），write 的 value 不能更长。
+const maxValue = 512
+
 // Error 是一条指令失败的原因，原样写进应答。Code 为 gatt 时 ATT 是对端回的 ATT 错误码。
 type Error struct {
 	Code    string
@@ -86,7 +89,7 @@ type command struct {
 var errNotObject = errors.New("ble frame is not a JSON object")
 
 // parseCommand 解出一条指令。只有"不是 JSON 对象"算协议错误；
-// 缺字段、类型不对、不认识的 op 都由调用方按 bad_request 应答。
+// 缺必填字段（类型不对的字段算缺失）、取值不对、不认识的 op 都由调用方按 bad_request 应答。
 func parseCommand(body []byte) (*command, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
@@ -111,48 +114,49 @@ func isNull(raw json.RawMessage) bool {
 	return strings.TrimSpace(string(raw)) == "null"
 }
 
-// boolean 取一个 bool 字段；缺省时为 def。
-func (c *command) boolean(name string, def bool) (bool, *Error) {
-	raw, ok := c.fields[name]
-	if !ok {
-		return def, nil
+// 字段的值类型不对时按字段缺失处理（§6.6）：可选字段用缺省值，必填字段回 bad_request。
+
+// optBool 取一个 bool 字段；ok 为 false 表示没有这个字段（或者它不是 bool）。
+func (c *command) optBool(name string) (v bool, ok bool) {
+	raw, present := c.fields[name]
+	if !present || isNull(raw) || json.Unmarshal(raw, &v) != nil {
+		return false, false
 	}
-	var v bool
-	if isNull(raw) || json.Unmarshal(raw, &v) != nil {
-		return false, Errorf(CodeBadRequest, "%s must be a boolean", name)
+	return v, true
+}
+
+// boolean 取一个可选的 bool 字段，缺省为 def。
+func (c *command) boolean(name string, def bool) bool {
+	if v, ok := c.optBool(name); ok {
+		return v
 	}
-	return v, nil
+	return def
 }
 
 // requiredBool 取一个必填的 bool 字段。
 func (c *command) requiredBool(name string) (bool, *Error) {
-	if _, ok := c.fields[name]; !ok {
-		return false, Errorf(CodeBadRequest, "missing %s", name)
+	v, ok := c.optBool(name)
+	if !ok {
+		return false, Errorf(CodeBadRequest, "missing boolean %s", name)
 	}
-	return c.boolean(name, false)
+	return v, nil
 }
 
-// integer 取一个整数字段。present 为 false 表示没有这个字段。
-func (c *command) integer(name string) (v int64, present bool, e *Error) {
-	raw, ok := c.fields[name]
-	if !ok {
-		return 0, false, nil
+// integer 取一个整数字段；ok 为 false 表示没有这个字段（或者它不是整数）。
+func (c *command) integer(name string) (v int64, ok bool) {
+	raw, present := c.fields[name]
+	if !present {
+		return 0, false
 	}
 	v, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
-	if err != nil {
-		return 0, true, Errorf(CodeBadRequest, "%s must be an integer", name)
-	}
-	return v, true, nil
+	return v, err == nil
 }
 
 // conn 取必填的连接号。
 func (c *command) conn() (int, *Error) {
-	v, ok, e := c.integer("conn")
-	if e != nil {
-		return 0, e
-	}
+	v, ok := c.integer("conn")
 	if !ok {
-		return 0, Errorf(CodeBadRequest, "missing conn")
+		return 0, Errorf(CodeBadRequest, "missing integer conn")
 	}
 	if v <= 0 || v > 1<<31-1 {
 		return 0, Errorf(CodeNotConnected, "no connection %d on this stream", v)
@@ -162,12 +166,9 @@ func (c *command) conn() (int, *Error) {
 
 // handle 取必填的 ATT 句柄（1…0xFFFF）。
 func (c *command) handle() (uint16, *Error) {
-	v, ok, e := c.integer("handle")
-	if e != nil {
-		return 0, e
-	}
+	v, ok := c.integer("handle")
 	if !ok {
-		return 0, Errorf(CodeBadRequest, "missing handle")
+		return 0, Errorf(CodeBadRequest, "missing integer handle")
 	}
 	if v < 1 || v > 0xffff {
 		return 0, Errorf(CodeBadRequest, "handle %d is not an ATT handle", v)
@@ -175,15 +176,20 @@ func (c *command) handle() (uint16, *Error) {
 	return uint16(v), nil
 }
 
+// optStr 取一个字符串字段；ok 为 false 表示没有这个字段（或者它不是字符串）。
+func (c *command) optStr(name string) (s string, ok bool) {
+	raw, present := c.fields[name]
+	if !present || isNull(raw) || json.Unmarshal(raw, &s) != nil {
+		return "", false
+	}
+	return s, true
+}
+
 // str 取一个必填的字符串字段。
 func (c *command) str(name string) (string, *Error) {
-	raw, ok := c.fields[name]
+	s, ok := c.optStr(name)
 	if !ok {
-		return "", Errorf(CodeBadRequest, "missing %s", name)
-	}
-	var s string
-	if isNull(raw) || json.Unmarshal(raw, &s) != nil {
-		return "", Errorf(CodeBadRequest, "%s must be a string", name)
+		return "", Errorf(CodeBadRequest, "missing string %s", name)
 	}
 	return s, nil
 }
@@ -214,11 +220,11 @@ func (c *command) address() (string, *Error) {
 	return addr, nil
 }
 
-// addressType 取必填的地址类型：public 或 random。
+// addressType 取可选的地址类型：public 或 random；省略时为 ""，由后端决定。
 func (c *command) addressType() (string, *Error) {
-	s, e := c.str("addressType")
-	if e != nil {
-		return "", e
+	s, ok := c.optStr("addressType")
+	if !ok {
+		return "", nil
 	}
 	if s != AddressPublic && s != AddressRandom {
 		return "", Errorf(CodeBadRequest, "addressType must be %q or %q", AddressPublic, AddressRandom)
