@@ -1,5 +1,7 @@
 # gateway-go
-🇺🇸English | 🇨🇳[中文](https://docs.iothub.cloud/gateway/index.html)
+
+[简体中文](README.zh-CN.md) · [在线文档](https://docs.iothub.cloud/gateway/index.html)
+
 #### gateway-go is continuously running on the LAN to receive remote access requests for [OpenIoTHub](https://github.com/OpenIoTHub/OpenIoTHub) like frpc
 ###### Just run gateway-go,gateway-go showing a QR code, then use [OpenIoTHub](https://github.com/OpenIoTHub/OpenIoTHub) scan this QR code add this gateway-go, now you can access all network port and service from OpenIoTHub client
 
@@ -232,7 +234,7 @@ go build -tags windows -ldflags=-w -trimpath -o ./build/windows/gateway_amd64.dl
 ```shell
 #for build linux/android so file
 echo "building linux/android so file"
-#linux和Android共用动态链接库
+# Linux and Android share this dynamic library
 export CGO_ENABLED=1
 export GOARCH=amd64
 export GOOS=linux
