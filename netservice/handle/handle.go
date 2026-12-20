@@ -9,6 +9,7 @@ import (
 
 	"github.com/OpenIoTHub/gateway-go/v2/accesslog"
 	"github.com/OpenIoTHub/gateway-go/v2/capability"
+	"github.com/OpenIoTHub/gateway-go/v2/config"
 	connect "github.com/OpenIoTHub/gateway-go/v2/netservice/services/connect/conn"
 	"github.com/OpenIoTHub/gateway-go/v2/netservice/services/connect/service"
 	"github.com/OpenIoTHub/gateway-go/v2/netservice/services/login"
@@ -21,6 +22,10 @@ import (
 // OnDeleteGatewayJwt 在访问端发来 DeleteGatewayJwt 时调用，参数是该流所属 token 的 RunId。
 // 由 services 包在初始化时设置（本包不能反过来依赖它）。
 var OnDeleteGatewayJwt func(runId string) error
+
+func init() {
+	service.OnDirectSession = HandleSession
+}
 
 // HandleStream 读取流上的第一条消息并按类型分发。
 // tokenStr 是这条流所属会话登录时用的 token；IPv6 直连的会话没有 token，传空串。
@@ -71,9 +76,11 @@ func HandleStream(stream net.Conn, tokenStr string) {
 		log.Printf("处理SSH连接: %s:%d", m.TargetIP, m.TargetPort)
 		joinErr = connect.JoinSSH(stream, m.TargetIP, m.TargetPort, m.UserName, m.PassWord)
 	case *models.NewService:
-		// 子服务可能一直占着这条流（组播监听、虚拟网卡、下载）：受理时就记，不等它结束
-		recordService(m)
-		joinErr = service.ServiceHdl(stream, m)
+		// 子服务可能一直占着这条流（组播监听、虚拟网卡、下载）：受理时就记，不等它结束；P2P 协商不记（§12.1）
+		if m.Type != "DirectP2P" {
+			recordService(m)
+		}
+		joinErr = service.ServiceHdlWithToken(stream, m, tokenStr)
 
 	case *models.NewSubSession:
 		log.Printf("创建新的子会话")
@@ -107,7 +114,7 @@ func HandleStream(stream net.Conn, tokenStr string) {
 		}
 		go func() {
 			defer recoverP2P(stream)
-			session, listener, err := gateway.MakeP2PSessionAsServer(stream, m, tokenModel)
+			session, listener, err := gateway.MakeP2PSessionAsServerWithAuth(stream, m, tokenModel, config.RequireP2PAuth())
 			if listener != nil {
 				defer listener.Close()
 			}
@@ -128,7 +135,7 @@ func HandleStream(stream net.Conn, tokenStr string) {
 		}
 		go func() {
 			defer recoverP2P(stream)
-			session, listener, err := gateway.MakeP2PSessionAsClient(stream, m, tokenModel)
+			session, listener, err := gateway.MakeP2PSessionAsClientWithAuth(stream, m, tokenModel, config.RequireP2PAuth())
 			if listener != nil {
 				defer listener.Close()
 			}

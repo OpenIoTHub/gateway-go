@@ -61,6 +61,7 @@ func Load() error {
 	// 清空后再解：这样才分得清 UUID 是文件里的，还是进程启动时随机生成的默认值
 	loaded.GatewayUUID = ""
 	loaded.Capabilities = nil
+	loaded.RequireP2PAuth = false
 	if ConfigMode.LogConfig != nil {
 		logConfig := *ConfigMode.LogConfig
 		loaded.LogConfig = &logConfig
@@ -148,4 +149,18 @@ func FilesShare() (root string, readOnly bool) {
 		return "", false
 	}
 	return strings.TrimSpace(ConfigMode.Capabilities.Files.Root), ConfigMode.Capabilities.Files.ReadOnly
+}
+
+// RequireP2PAuth 报告是否要求旧版 P2P / IPv6 直连必须携带 DirectAuth 凭证（默认 false）。
+func RequireP2PAuth() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return ConfigMode.RequireP2PAuth
+}
+
+// SetRequireP2PAuth 设置是否强制要求 P2P / IPv6 DirectAuth 校验。
+func SetRequireP2PAuth(require bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	ConfigMode.RequireP2PAuth = require
 }

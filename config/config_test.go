@@ -1,11 +1,13 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/OpenIoTHub/gateway-go/v2/models"
 )
@@ -223,5 +225,84 @@ capabilities:
 	if root, readOnly := FilesShare(); root != "/srv/share" || !readOnly || !CapabilityDisabled("ssh") {
 		written, _ := os.ReadFile(path)
 		t.Fatalf("写回配置文件后 capabilities 丢了:\n%s", written)
+	}
+}
+
+func TestRequireP2PAuthOptionalAndPreserved(t *testing.T) {
+	path := useTempConfig(t, "gatewayuuid: 11111111-2222-3333-4444-555555555555\nloginwithtokenmap: {}\n")
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if RequireP2PAuth() {
+		t.Fatal("default RequireP2PAuth should be false")
+	}
+	if err := SetToken("run", "token"); err != nil {
+		t.Fatal(err)
+	}
+	if written, _ := os.ReadFile(path); strings.Contains(string(written), "require_p2p_auth") {
+		t.Fatalf("require_p2p_auth should be omitted when false:\n%s", written)
+	}
+
+	path = useTempConfig(t, "gatewayuuid: 11111111-2222-3333-4444-555555555555\nloginwithtokenmap: {}\nrequire_p2p_auth: true\n")
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if !RequireP2PAuth() {
+		t.Fatal("expected RequireP2PAuth to be true after loading")
+	}
+	if err := SetToken("run", "token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if !RequireP2PAuth() {
+		t.Fatal("RequireP2PAuth should be preserved across saves")
+	}
+}
+
+func TestIPv6AuthCacheSingleUseTTLAndEviction(t *testing.T) {
+	ClearIPv6AuthCache()
+	origNow := ipv6AuthCache.nowFn
+	t.Cleanup(func() {
+		ipv6AuthCache.nowFn = origNow
+		ClearIPv6AuthCache()
+	})
+
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ipv6AuthCache.nowFn = func() time.Time { return now }
+
+	// Single-use & wrong token rejection
+	RegisterIPv6Auth("client-1", "gw-1")
+	if _, ok := ConsumeIPv6Auth("wrong"); ok {
+		t.Fatal("wrong token should be rejected")
+	}
+	gw, ok := ConsumeIPv6Auth("client-1")
+	if !ok || gw != "gw-1" {
+		t.Fatalf("ConsumeIPv6Auth = (%q, %v), want (gw-1, true)", gw, ok)
+	}
+	if _, ok := ConsumeIPv6Auth("client-1"); ok {
+		t.Fatal("token must be single-use")
+	}
+
+	// 8-slot capacity evicts oldest
+	for i := 0; i < 10; i++ {
+		RegisterIPv6Auth(fmt.Sprintf("c-%d", i), fmt.Sprintf("g-%d", i))
+	}
+	if _, ok := ConsumeIPv6Auth("c-0"); ok {
+		t.Fatal("c-0 should have been evicted")
+	}
+	if _, ok := ConsumeIPv6Auth("c-1"); ok {
+		t.Fatal("c-1 should have been evicted")
+	}
+	if gw, ok := ConsumeIPv6Auth("c-2"); !ok || gw != "g-2" {
+		t.Fatalf("c-2 should remain, got (%q, %v)", gw, ok)
+	}
+
+	// 30s TTL expiration
+	RegisterIPv6Auth("exp-client", "exp-gw")
+	now = now.Add(31 * time.Second)
+	if _, ok := ConsumeIPv6Auth("exp-client"); ok {
+		t.Fatal("expired token should be rejected")
 	}
 }

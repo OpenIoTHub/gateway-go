@@ -36,6 +36,9 @@ func ipv6Dial(task models.Ipv6ClientHandleTask) {
 			log.Printf("panic ipv6Dial: %+v", err)
 		}
 	}()
+	if task.AuthToken == "" && config.RequireP2PAuth() {
+		return
+	}
 	// 访问端没有公网 IPv6 时地址是空的。空地址会被当成本机，绝不能去连
 	ip := net.ParseIP(task.Ipv6AddrIp)
 	if ip == nil || ip.To4() != nil || task.Ipv6AddrPort <= 0 || task.Ipv6AddrPort > 65535 {
@@ -48,12 +51,21 @@ func ipv6Dial(task models.Ipv6ClientHandleTask) {
 		return
 	}
 	log.Println("ipv6 connected: " + addr)
-	//TODO 发送凭证
-	if err := msg.WriteMsg(conn, &utilsmodels.JsonResponse{}); err != nil {
+	hello := &utilsmodels.JsonResponse{}
+	if task.AuthToken != "" {
+		hello = &utilsmodels.JsonResponse{
+			Code:   0,
+			Msg:    "DirectAuth",
+			Result: task.AuthToken,
+		}
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(ipv6HelloTimeout))
+	if err := msg.WriteMsg(conn, hello); err != nil {
 		log.Println("ipv6 msg.WriteMsg: " + err.Error())
 		conn.Close()
 		return
 	}
+	_ = conn.SetWriteDeadline(time.Time{})
 	session, err := yamux.Server(conn, yamux.DefaultConfig())
 	if err != nil {
 		conn.Close()
@@ -90,14 +102,36 @@ func ipv6ClientHandle(conn net.Conn) {
 			conn.Close()
 		}
 	}()
-	// TODO 验证token,RunId：目前协议里这条消息不带凭据，只能读掉
 	_ = conn.SetReadDeadline(time.Now().Add(ipv6HelloTimeout))
-	if _, err := msg.ReadMsg(conn); err != nil {
+	rawMsg, err := msg.ReadMsg(conn)
+	if err != nil {
 		log.Println("ipv6 server 读取首条消息错误: " + err.Error())
 		conn.Close()
 		return
 	}
-	_ = conn.SetReadDeadline(time.Time{})
+	if resp, ok := rawMsg.(*utilsmodels.JsonResponse); ok && resp.Code == 0 && resp.Msg == "DirectAuth" {
+		gwToken, valid := config.ConsumeIPv6Auth(resp.Result)
+		if !valid {
+			log.Println("ipv6 server DirectAuth 校验失败")
+			conn.Close()
+			return
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(ipv6HelloTimeout))
+		if err := msg.WriteMsg(conn, &utilsmodels.JsonResponse{
+			Code:   0,
+			Msg:    "DirectAuthOk",
+			Result: gwToken,
+		}); err != nil {
+			log.Println("ipv6 server 发送 DirectAuthOk 错误: " + err.Error())
+			conn.Close()
+			return
+		}
+	} else if config.RequireP2PAuth() {
+		log.Println("ipv6 server 拒绝未认证直连")
+		conn.Close()
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
 	session, err := yamux.Server(conn, yamux.DefaultConfig())
 	if err != nil {
 		conn.Close()

@@ -11,6 +11,8 @@ type GatewayConfig struct {
 	LoginWithTokenMap map[string]string `yaml:"loginwithtokenmap" json:"tokens"`
 	// Capabilities 是可选项：没有配置时不写进文件，旧版本读到它也会忽略。
 	Capabilities *CapabilitiesConfig `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
+	// RequireP2PAuth 为 true 时强制要求旧版 P2P 与 IPv6 直连携带 DirectAuth 凭证（默认 false 兼容旧访问端）。
+	RequireP2PAuth bool `yaml:"require_p2p_auth,omitempty" json:"require_p2p_auth,omitempty"`
 }
 
 // CapabilitiesConfig 按使用场景增减网关的非核心能力。

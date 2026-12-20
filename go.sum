@@ -6,8 +6,8 @@ github.com/OpenIoTHub/getip/v2 v2.0.1 h1:Bi8ACVyun0cwQBQiaslHDzw3dPbYBqB1GU05xht
 github.com/OpenIoTHub/getip/v2 v2.0.1/go.mod h1:FB7ds/p5Iz/na1BPth74dsn0RGAD7mVn4akDjzep25s=
 github.com/OpenIoTHub/openiothub_grpc_api v1.2.4 h1:QM9nWiuvZKRMbMqZb+y14JTS8tyTPDM8LTphqZQfcNQ=
 github.com/OpenIoTHub/openiothub_grpc_api v1.2.4/go.mod h1:1lYU8qHaec044bNhMs1yVj/3Bgs5B7+JJNGwLCvisFo=
-github.com/OpenIoTHub/utils/v2 v2.0.4 h1:kT1+IexhkOAHFCC5gd45T3GrABdAfbIAhh7pkvZrIhE=
-github.com/OpenIoTHub/utils/v2 v2.0.4/go.mod h1:24QKtfV1+Rm8tXcZrKR8PtW0PEqY3aUMNzGTUbrR4sA=
+github.com/OpenIoTHub/utils/v2 v2.0.5-0.20261220165932-5fb32b80800a h1:BvOvt5xdXHz8nHitcpljWrsDAy6fpasPIfgbfeiekTw=
+github.com/OpenIoTHub/utils/v2 v2.0.5-0.20261220165932-5fb32b80800a/go.mod h1:24QKtfV1+Rm8tXcZrKR8PtW0PEqY3aUMNzGTUbrR4sA=
 github.com/OpenIoTHub/water v0.0.3 h1:9r6IWHNJEw69x84Wf5fC0F5rUu7RAeenCOzmmiTMc0E=
 github.com/OpenIoTHub/water v0.0.3/go.mod h1:zY+k4u4Tc8vCGoAHJxydcuoow/U+oGW5ptfwom/ZM6M=
 github.com/bytedance/gopkg v0.1.3 h1:TPBSwH8RsouGCBcMBktLt1AymVo2TVsBVCY4b6TnZ/M=

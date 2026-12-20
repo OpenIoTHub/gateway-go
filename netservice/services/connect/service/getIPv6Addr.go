@@ -1,7 +1,10 @@
 package service
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"sync"
@@ -28,6 +31,22 @@ func GetIPv6Addr(stream net.Conn, service *models.NewService) error {
 		_ = msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "Failed", Result: "invalid GetIPv6Addr config"})
 		return err
 	}
+	if remoteIpv6ServerConfig.AuthToken == "" && config.RequireP2PAuth() {
+		_ = msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "Failed", Result: "p2p auth required"})
+		return errors.New("p2p auth required")
+	}
+
+	gwToken := ""
+	if remoteIpv6ServerConfig.AuthToken != "" {
+		var raw [16]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			_ = msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "Failed", Result: "generate auth token failed"})
+			return err
+		}
+		gwToken = hex.EncodeToString(raw[:])
+		config.RegisterIPv6Auth(remoteIpv6ServerConfig.AuthToken, gwToken)
+	}
+
 	// 回连只是锦上添花，任务队列满了就放弃这一次，不能让应答卡在这里
 	select {
 	case chans.ClientTaskChan <- remoteIpv6ServerConfig:
@@ -39,6 +58,7 @@ func GetIPv6Addr(stream net.Conn, service *models.NewService) error {
 		// 公网ipv6地址，可能为空字符串代表没有或者没获取到
 		Ipv6AddrIp:   publicIPv6(),
 		Ipv6AddrPort: config.IPv6ListenPort(),
+		AuthToken:    gwToken,
 	}
 	rstByte, err := json.Marshal(ipv6Info)
 	if err != nil {

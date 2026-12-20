@@ -20,12 +20,18 @@ var builtin = map[string]extension{
 	"ListenMulticastUDP": {capability.Multicast, ListenMulticastUDP},
 	"GetSystemStatus":    {capability.SysStatus, GetSystemStatus},
 	"GetIPv6Addr":        {capability.IPv6, GetIPv6Addr},
+	"DirectP2P":          {capability.P2P, DirectP2P},
 }
 
 // ServiceHdl 分发一条 NewService 请求。
 // 不认识的类型、被裁掉或被配置关掉的能力，应答都是 Unknown service type：
 // 访问端分不出也不需要分出"旧网关没有"和"这个网关不提供"。
 func ServiceHdl(stream net.Conn, service *models.NewService) error {
+	return ServiceHdlWithToken(stream, service, "")
+}
+
+// ServiceHdlWithToken 分发一条 NewService 请求，并传入当前会话绑定的服务器 token。
+func ServiceHdlWithToken(stream net.Conn, service *models.NewService, tokenStr string) error {
 	// 网关信息属于核心，不能被关掉：访问端靠它得知别的能力有没有
 	if service.Type == "GetGatewayInfo" {
 		return GetGatewayInfo(stream, service)
@@ -41,6 +47,9 @@ func ServiceHdl(stream net.Conn, service *models.NewService) error {
 			return err
 		}
 		return stream.Close()
+	}
+	if service.Type == "DirectP2P" {
+		return DirectP2PWithToken(stream, service, tokenStr)
 	}
 	return svc.handler(stream, service)
 }
