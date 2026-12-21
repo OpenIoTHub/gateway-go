@@ -62,6 +62,7 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
             cursor: pointer;
         }
         .qr-toggle:hover { opacity: 0.9; }
+        [hidden] { display: none !important; }
         img {
             max-width: 100%;
             height: auto;
@@ -440,6 +441,7 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
                         qr.setAttribute("src", qr.getAttribute("data-src") || "/DisplayQrHandler");
                     }
                     qr.hidden = !qrShown;
+                    qr.style.display = qrShown ? "block" : "none";
                 }
                 updateQrButton(packFor(storedMode()));
             });
