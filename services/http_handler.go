@@ -34,10 +34,38 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
             font-size: 0.9em;
         }
         .bar label { margin-right: 6px; }
+        .qr-box {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 16px 0 20px;
+            padding: 16px 20px;
+            border: 1px solid #f0c36d;
+            background: #fffaf0;
+            border-radius: 10px;
+            max-width: min(420px, 92vw);
+            text-align: center;
+        }
+        .qr-warn {
+            color: #b45309;
+            font-size: 0.92em;
+            line-height: 1.5;
+            margin: 0 0 12px;
+        }
+        .qr-toggle {
+            padding: 8px 18px;
+            font-size: 0.95em;
+            border-radius: 8px;
+            border: 0;
+            background: #07c160;
+            color: #fff;
+            cursor: pointer;
+        }
+        .qr-toggle:hover { opacity: 0.9; }
         img {
             max-width: 100%;
             height: auto;
-            margin: 12px 0 20px;
+            margin: 14px 0 4px;
         }
         .tip {
             color: green;
@@ -70,7 +98,11 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
         <label id="lang-label" for="lang">Language</label>
         <select id="lang"></select>
     </div>
-    <img id="qr" src="/DisplayQrHandler" alt="QR code to add this gateway">
+    <div class="qr-box">
+        <div id="qr-warn" class="qr-warn">Keep this QR code private. Do not screenshot or share it with others, or unauthorized users may access your gateway.</div>
+        <button id="qr-toggle" class="qr-toggle" type="button">Show QR code</button>
+        <img id="qr" data-src="/DisplayQrHandler" alt="QR code to add this gateway" hidden>
+    </div>
     <div id="tip" class="tip">Use <a href="https://m.malink.cn/s/RNzqia" rel="noopener">云亿连</a> (install it from an app store, or open this link on a phone) to scan the QR code above and add this gateway. Then add a host, and add a port under that host, to reach the target. <a href="https://www.bilibili.com/video/BV1Tw9pYJE4B" rel="noopener">Video</a> <a href="https://docs.iothub.cloud/typical/index.html#casaoszimaos" rel="noopener">Docs</a> <a id="source-link" href="https://github.com/OpenIoTHub/gateway-go" rel="noopener">Source</a></div>
     <div id="access-log">
         <h2 id="log-title">Access log</h2>
@@ -103,6 +135,9 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
                 langAuto: "System language",
                 docTitle: "OpenIoTHub {product}",
                 qrAlt: "QR code to add this gateway",
+                qrWarn: "Keep this QR code private. Do not screenshot or share it with others, or unauthorized users may access your gateway.",
+                qrShow: "Show QR code",
+                qrHide: "Hide QR code",
                 tipLead: "Use ",
                 appName: "云亿连",
                 tipMid: " (install it from an app store, or open this link on a phone) to scan the QR code above and add this gateway. Then add a host, and add a port under that host, to reach the target. ",
@@ -126,6 +161,9 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
                 langAuto: "跟随系统",
                 docTitle: "OpenIoTHub 网关 {product}",
                 qrAlt: "扫码添加本网关的二维码",
+                qrWarn: "请勿将此二维码截图或泄露给他人，以免他人添加或访问您的网关。",
+                qrShow: "点击显示二维码",
+                qrHide: "隐藏二维码",
                 tipLead: "使用",
                 appName: "云亿连",
                 tipMid: "（在应用市场搜索下载，或在手机上打开此链接）扫描上面的二维码添加本网关，然后添加主机，在主机下添加端口，就可以访问目标端口了。",
@@ -149,6 +187,9 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
                 langAuto: "跟隨系統",
                 docTitle: "OpenIoTHub 閘道 {product}",
                 qrAlt: "掃碼加入此閘道的 QR code",
+                qrWarn: "請勿將此 QR code 截圖或洩漏給他人，以免他人加入或存取您的閘道。",
+                qrShow: "點擊顯示 QR code",
+                qrHide: "隱藏 QR code",
                 tipLead: "使用",
                 appName: "云亿连",
                 tipMid: "（在應用商店搜尋下載，或在手機上打開此連結）掃描上方的 QR code 加入此閘道，然後新增主機，在主機下新增連接埠，就可以存取目標連接埠。",
@@ -172,6 +213,9 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
                 langAuto: "システムの言語",
                 docTitle: "OpenIoTHub ゲートウェイ {product}",
                 qrAlt: "このゲートウェイを追加する QR コード",
+                qrWarn: "この QR コードをスクリーンショットしたり他人に共有しないでください。不正にゲートウェイへアクセスされる恐れがあります。",
+                qrShow: "QR コードを表示",
+                qrHide: "QR コードを隠す",
                 tipLead: "",
                 appName: "云亿连",
                 tipMid: "（アプリストアで検索するか、このリンクをスマートフォンで開いてください）で上の QR コードを読み取り、このゲートウェイを追加します。続いてホストを追加し、その下にポートを追加すると、対象のポートに接続できます。",
@@ -195,6 +239,9 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
                 langAuto: "시스템 언어",
                 docTitle: "OpenIoTHub 게이트웨이 {product}",
                 qrAlt: "이 게이트웨이를 추가하는 QR 코드",
+                qrWarn: "이 QR 코드를 캡처하거나 타인에게 공유하지 마세요. 권한 없는 사용자가 게이트웨이에 접근할 수 있습니다.",
+                qrShow: "QR 코드 표시",
+                qrHide: "QR 코드 숨기기",
                 tipLead: "",
                 appName: "云亿连",
                 tipMid: "(앱 스토어에서 검색하거나 휴대폰에서 이 링크를 여세요)으로 위의 QR 코드를 스캔해 이 게이트웨이를 추가하세요. 그런 다음 호스트를 추가하고 그 아래에 포트를 추가하면 대상 포트에 접속할 수 있습니다. ",
@@ -316,6 +363,12 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
             select.value = mode;
         }
 
+        var qrShown = false;
+
+        function updateQrButton(pack) {
+            text("qr-toggle", qrShown ? pack.qrHide : pack.qrShow);
+        }
+
         function apply(mode) {
             var pack = packFor(mode);
             var select = document.getElementById("lang");
@@ -323,6 +376,8 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
             if (document.documentElement) document.documentElement.lang = pack.htmlLang;
             document.title = fill(pack.docTitle);
             text("lang-label", pack.langLabel);
+            text("qr-warn", pack.qrWarn);
+            updateQrButton(pack);
             text("log-title", pack.logTitle);
             text("col-time", pack.time);
             text("col-type", pack.type);
@@ -374,7 +429,21 @@ func (gm *GatewayCtl) IndexHandler(c *gin.Context) {
 
         var initial = storedMode();
         var select = document.getElementById("lang");
+        var qrToggle = document.getElementById("qr-toggle");
         apply(initial);
+        if (qrToggle && qrToggle.addEventListener) {
+            qrToggle.addEventListener("click", function () {
+                var qr = document.getElementById("qr");
+                qrShown = !qrShown;
+                if (qr) {
+                    if (qrShown && !qr.getAttribute("src")) {
+                        qr.setAttribute("src", qr.getAttribute("data-src") || "/DisplayQrHandler");
+                    }
+                    qr.hidden = !qrShown;
+                }
+                updateQrButton(packFor(storedMode()));
+            });
+        }
         if (select && select.addEventListener) {
             select.addEventListener("change", function () {
                 try {
