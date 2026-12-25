@@ -50,6 +50,7 @@ func (ss *ServerSession) stop() {
 	ss.session = nil
 	ss.mu.Unlock()
 	if sess != nil {
+		_ = sess.GoAway()
 		_ = sess.Close()
 	}
 }

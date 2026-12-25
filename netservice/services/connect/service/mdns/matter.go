@@ -1,6 +1,7 @@
 package mdns
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log"
@@ -92,7 +93,7 @@ func parseMatterRequest(config string) (*matterRequest, error) {
 	}
 
 	var ms float64
-	if raw, ok := fields["timeout"]; ok && json.Unmarshal(raw, &ms) == nil {
+	if raw, ok := fields["timeout"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) && json.Unmarshal(raw, &ms) == nil {
 		req.timeout = time.Duration(ms * float64(time.Millisecond))
 		if ms < float64(matterMinTimeout/time.Millisecond) {
 			req.timeout = matterMinTimeout

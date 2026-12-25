@@ -12,6 +12,11 @@ import (
 	"github.com/grandcat/zeroconf"
 )
 
+var (
+	mdnsServerMu sync.Mutex
+	mdnsServer   *zeroconf.Server
+)
+
 // registerGatewayMDNS 在局域网里广播本网关，App 据此发现网关并通过本地 gRPC 绑定。
 func registerGatewayMDNS(gRpcPort int) {
 	server, err := zeroconf.Register(
@@ -26,17 +31,35 @@ func registerGatewayMDNS(gRpcPort int) {
 		log.Printf("mDNS 注册失败: %v", err)
 		return
 	}
+	mdnsServerMu.Lock()
+	mdnsServer = server
+	mdnsServerMu.Unlock()
 	// TXT 里带着登录信息（run_id、server_host）。登录往往发生在广播开始之后
 	// （App 通过 gRPC 注入 token、自动登录成功、网关被删除），变化时要刷新
 	var mu sync.Mutex
 	refresh := func() {
 		mu.Lock()
 		defer mu.Unlock()
-		server.SetText(gatewayTXT())
+		mdnsServerMu.Lock()
+		cur := mdnsServer
+		mdnsServerMu.Unlock()
+		if cur != nil {
+			cur.SetText(gatewayTXT())
+		}
 	}
 	services.GatewayManager.SetOnChange(refresh)
 	// 注册回调之前可能已经登录了，补一次
 	refresh()
+}
+
+func stopMDNS() {
+	mdnsServerMu.Lock()
+	srv := mdnsServer
+	mdnsServer = nil
+	mdnsServerMu.Unlock()
+	if srv != nil {
+		srv.Shutdown()
+	}
 }
 
 func gatewayTXT() []string {

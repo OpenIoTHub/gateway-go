@@ -21,10 +21,19 @@ func ScanPort(stream net.Conn, service *models.NewService) error {
 	defer stream.Close()
 	var config models.ScanPort
 	if err := json.Unmarshal([]byte(service.Config), &config); err != nil {
+		_ = msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "Failed", Result: err.Error()})
 		return err
 	}
-	if config.EndPort < config.StartPort || config.StartPort < 1 || config.EndPort > 65535 {
-		return msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "invalid port range", Result: "[]"})
+	start := config.StartPort
+	if start < 1 {
+		start = 1
+	}
+	end := config.EndPort
+	if end > 65535 {
+		end = 65535
+	}
+	if end < start {
+		return msg.WriteMsg(stream, &models.JsonResponse{Code: 0, Msg: "Success", Result: "[]"})
 	}
 
 	ports := make(chan int)
@@ -48,7 +57,7 @@ func ScanPort(stream net.Conn, service *models.NewService) error {
 			}
 		}()
 	}
-	for port := config.StartPort; port <= config.EndPort; port++ {
+	for port := start; port <= end; port++ {
 		ports <- port
 	}
 	close(ports)

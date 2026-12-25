@@ -4,6 +4,8 @@ import (
 	"crypto/tls"
 	"net"
 	"time"
+
+	"github.com/OpenIoTHub/gateway-go/v2/config"
 )
 
 // checkTimeout 是一次端口探测最长等多久。访问端在等这个结果，探测不能无限期挂着。
@@ -18,7 +20,7 @@ func CheckTcpUdpTls(connType, addr string) (int, string) {
 		c, err = net.DialTimeout(connType, addr, checkTimeout)
 	case "tls":
 		// 握手比建连慢，多给一些时间
-		c, err = tls.DialWithDialer(&net.Dialer{Timeout: 5 * checkTimeout}, "tcp", addr, nil)
+		c, err = tls.DialWithDialer(&net.Dialer{Timeout: 5 * checkTimeout}, "tcp", addr, config.TLSClientConfig())
 	default:
 		return 1, "type not tcp,udp or tls"
 	}

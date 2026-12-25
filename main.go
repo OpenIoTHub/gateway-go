@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 
 	client "github.com/OpenIoTHub/gateway-go/v2/client"
 	"github.com/OpenIoTHub/gateway-go/v2/config"
@@ -69,6 +72,7 @@ func newApp() *cli.App {
 			},
 		},
 	}
+	var requireP2PAuth bool
 	app.Flags = []cli.Flag{
 		configFlag(),
 		&cli.StringFlag{
@@ -79,8 +83,30 @@ func newApp() *cli.App {
 			EnvVars:     []string{"GatewayLoginToken"},
 			Destination: &config.GatewayLoginToken,
 		},
+		&cli.IntFlag{
+			Name:        "grpc-port",
+			Value:       client.GRpcPort,
+			Usage:       "local gRPC port",
+			EnvVars:     []string{"GatewayGrpcPort"},
+			Destination: &client.GRpcPort,
+		},
+		&cli.BoolFlag{
+			Name:        "ipv6-listen",
+			Value:       config.EnableIPv6Listen,
+			Usage:       "enable inbound IPv6 direct listener",
+			Destination: &config.EnableIPv6Listen,
+		},
+		&cli.BoolFlag{
+			Name:        "require-p2p-auth",
+			Value:       config.EnvBool("GatewayRequireP2PAuth", false),
+			Usage:       "require mutual DirectAuth on P2P and IPv6 direct connections",
+			Destination: &requireP2PAuth,
+		},
 	}
 	app.Action = func(c *cli.Context) error {
+		if requireP2PAuth {
+			config.SetRuntimeRequireP2PAuth(true)
+		}
 		run()
 		return nil
 	}
@@ -103,7 +129,10 @@ func run() {
 		services.StartWithConfigFile()
 	}
 	client.Run()
-	select {}
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	<-sigCtx.Done()
+	client.Shutdown()
 }
 
 // Run 供把本程序构建成 C 库的宿主调用（scripts/build_libs）。

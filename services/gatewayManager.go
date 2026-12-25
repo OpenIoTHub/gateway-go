@@ -4,18 +4,25 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/OpenIoTHub/gateway-go/v2/config"
 	"github.com/OpenIoTHub/gateway-go/v2/netservice/handle"
 	"github.com/OpenIoTHub/utils/v2/models"
+	"github.com/libp2p/go-yamux"
 )
 
-var GatewayManager = &GatewayCtl{serverSession: make(map[string]*ServerSession)}
+var GatewayManager = &GatewayCtl{
+	serverSession:    make(map[string]*ServerSession),
+	detachedByRunID:  make(map[string]map[*yamux.Session]struct{}),
+	unboundDetached:  make(map[*yamux.Session]struct{}),
+}
 
 func init() {
 	handle.OnDeleteGatewayJwt = GatewayManager.ForgetServer
+	handle.OnTrackSession = GatewayManager.TrackSession
 }
 
 // forgetDelay 是应答 DeleteGatewayJwt 之后、断开该服务器之前留给应答送达的时间。
@@ -23,11 +30,60 @@ const forgetDelay = 500 * time.Millisecond
 
 // GatewayCtl 管理网关登录着的全部服务器，以 token 里的 RunId 区分。
 type GatewayCtl struct {
-	mu            sync.RWMutex
-	serverSession map[string]*ServerSession
+	mu              sync.RWMutex
+	serverSession   map[string]*ServerSession
+	detachedByRunID map[string]map[*yamux.Session]struct{}
+	unboundDetached map[*yamux.Session]struct{}
 	// order 是 RunId 的加入顺序，让 GetLoginInfo 在登录多个服务器时结果稳定
 	order    []string
 	onChange func()
+}
+
+// TrackSession 记录一个子会话 / P2P / DirectP2P / IPv6 yamux 会话，返回会话结束时的清理函数。
+func (gm *GatewayCtl) TrackSession(runId string, sess *yamux.Session) func() {
+	if sess == nil {
+		return func() {}
+	}
+	gm.mu.Lock()
+	if gm.detachedByRunID == nil {
+		gm.detachedByRunID = make(map[string]map[*yamux.Session]struct{})
+	}
+	if gm.unboundDetached == nil {
+		gm.unboundDetached = make(map[*yamux.Session]struct{})
+	}
+	if runId != "" {
+		set := gm.detachedByRunID[runId]
+		if set == nil {
+			set = make(map[*yamux.Session]struct{})
+			gm.detachedByRunID[runId] = set
+		}
+		set[sess] = struct{}{}
+	} else {
+		gm.unboundDetached[sess] = struct{}{}
+	}
+	gm.mu.Unlock()
+	return func() {
+		gm.mu.Lock()
+		defer gm.mu.Unlock()
+		if runId != "" {
+			if set := gm.detachedByRunID[runId]; set != nil {
+				delete(set, sess)
+				if len(set) == 0 {
+					delete(gm.detachedByRunID, runId)
+				}
+			}
+		} else {
+			delete(gm.unboundDetached, sess)
+		}
+	}
+}
+
+func closeYamuxGracefully(sess *yamux.Session) {
+	if sess == nil {
+		return
+	}
+	_ = sess.GoAway()
+	_ = sess.Close()
 }
 
 // SetOnChange 登记一个回调，服务器列表增减之后调用（用于刷新 mDNS 里的登录信息）。
@@ -53,9 +109,13 @@ func (gm *GatewayCtl) Loged() bool {
 }
 
 func (gm *GatewayCtl) AddServer(token string) error {
+	token = strings.TrimSpace(token)
 	tokenModel, err := models.DecodeUnverifiedToken(token)
 	if err != nil {
 		return fmt.Errorf("decode token failed: %w", err)
+	}
+	if strings.TrimSpace(tokenModel.RunId) == "" || strings.TrimSpace(tokenModel.Host) == "" {
+		return errors.New("token lacks RunId or Host")
 	}
 	gm.mu.Lock()
 	if _, ok := gm.serverSession[tokenModel.RunId]; ok {
@@ -85,10 +145,55 @@ func (gm *GatewayCtl) DelServer(runid string) error {
 			break
 		}
 	}
+	var detached []*yamux.Session
+	if set := gm.detachedByRunID[runid]; set != nil {
+		for s := range set {
+			detached = append(detached, s)
+		}
+		delete(gm.detachedByRunID, runid)
+	}
 	gm.mu.Unlock()
 	session.stop()
+	for _, s := range detached {
+		closeYamuxGracefully(s)
+	}
 	gm.notifyChange()
 	return nil
+}
+
+// Shutdown 停止全部服务器主连接以及所有 P2P / DirectP2P / 子会话 / IPv6 直连会话。
+func (gm *GatewayCtl) Shutdown() {
+	autoLogin.mu.Lock()
+	autoLogin.enabled = false
+	autoLogin.mu.Unlock()
+
+	gm.mu.Lock()
+	servers := make([]*ServerSession, 0, len(gm.serverSession))
+	for _, ss := range gm.serverSession {
+		servers = append(servers, ss)
+	}
+	gm.serverSession = make(map[string]*ServerSession)
+	gm.order = nil
+
+	var detached []*yamux.Session
+	for _, set := range gm.detachedByRunID {
+		for s := range set {
+			detached = append(detached, s)
+		}
+	}
+	gm.detachedByRunID = make(map[string]map[*yamux.Session]struct{})
+	for s := range gm.unboundDetached {
+		detached = append(detached, s)
+	}
+	gm.unboundDetached = make(map[*yamux.Session]struct{})
+	gm.mu.Unlock()
+
+	for _, ss := range servers {
+		ss.stop()
+	}
+	for _, s := range detached {
+		closeYamuxGracefully(s)
+	}
 }
 
 // ForgetServer 处理 DeleteGatewayJwt：用户在账号里删掉了本网关。

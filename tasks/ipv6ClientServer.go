@@ -1,11 +1,14 @@
 package tasks
 
 import (
+	"errors"
 	"log"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
+	"github.com/OpenIoTHub/gateway-go/v2/capability"
 	"github.com/OpenIoTHub/gateway-go/v2/chans"
 	"github.com/OpenIoTHub/gateway-go/v2/config"
 	"github.com/OpenIoTHub/gateway-go/v2/models"
@@ -71,15 +74,37 @@ func ipv6Dial(task models.Ipv6ClientHandleTask) {
 		conn.Close()
 		return
 	}
-	handle.HandleSession(session, "")
+	handle.HandleSession(session, task.Token)
+}
+
+var (
+	ipv6ListenerMu sync.Mutex
+	ipv6Listener   *net.TCPListener
+)
+
+func stopIPv6Server() {
+	ipv6ListenerMu.Lock()
+	ln := ipv6Listener
+	ipv6Listener = nil
+	ipv6ListenerMu.Unlock()
+	config.SetIPv6ListenPort(0)
+	if ln != nil {
+		_ = ln.Close()
+	}
 }
 
 func ipv6ServerTask() {
+	if !config.EnableIPv6Listen || !capability.Enabled(capability.IPv6) {
+		return
+	}
 	listener, err := net.ListenTCP("tcp6", &net.TCPAddr{})
 	if err != nil {
 		log.Println(err)
 		return
 	}
+	ipv6ListenerMu.Lock()
+	ipv6Listener = listener
+	ipv6ListenerMu.Unlock()
 	listenerPort := listener.Addr().(*net.TCPAddr).Port
 	log.Println("ipv6 server listening on", listenerPort)
 	config.SetIPv6ListenPort(listenerPort)
@@ -87,7 +112,14 @@ func ipv6ServerTask() {
 	for {
 		conn, err := listener.AcceptTCP()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
 			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		if !capability.Enabled(capability.IPv6) {
+			conn.Close()
 			continue
 		}
 		log.Println("ipv6 server handle conn", conn.RemoteAddr().String())

@@ -207,14 +207,34 @@ func (s *Share) list(p string) (*listResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	rootReal, err := filepath.EvalSymlinks(s.Root)
+	if err == nil {
+		rootReal, _ = filepath.Abs(rootReal)
+	}
+	rootPrefix := strings.TrimSuffix(rootReal, string(filepath.Separator)) + string(filepath.Separator)
 	result := &listResult{Path: virtual, Entries: make([]Entry, 0, len(items))}
 	for _, item := range items {
 		name := item.Name()
 		if strings.HasSuffix(name, tempSuffix) {
 			continue
 		}
-		// 符号链接按它指向的东西显示；指向的东西不存在时按链接本身显示
-		info, err := os.Stat(filepath.Join(real, name))
+		full := filepath.Join(real, name)
+		if item.Type()&fs.ModeSymlink != 0 {
+			resolved, rerr := filepath.EvalSymlinks(full)
+			if rerr == nil {
+				resolved, _ = filepath.Abs(resolved)
+			}
+			if rerr != nil || (rootReal != "" && resolved != rootReal && !strings.HasPrefix(resolved, rootPrefix)) {
+				linfo, lerr := item.Info()
+				if lerr != nil {
+					continue
+				}
+				result.Entries = append(result.Entries, Entry{Name: name, Dir: false, Size: 0, Mtime: linfo.ModTime().Unix()})
+				continue
+			}
+		}
+		// 符号链接在共享目录内时按它指向的东西显示；指向的东西不存在时按链接本身显示
+		info, err := os.Stat(full)
 		if err != nil {
 			if info, err = item.Info(); err != nil {
 				continue

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"log"
 	"net"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +23,11 @@ import (
 // GetIPv6Addr 传过来一个ipv6Addr+port返回一个ipv6Addr+port，传过来的ipv6Addr+port用于这边通过channel通知连接，
 // 访问端获取的ipv6Addr+port用于先校验连通性再有连接需求的时候使用连接
 func GetIPv6Addr(stream net.Conn, service *models.NewService) error {
+	return GetIPv6AddrWithToken(stream, service, "")
+}
+
+// GetIPv6AddrWithToken 处理 GetIPv6Addr 并把当前会话的 token 传给回连任务，以便删除服务器时一并断开回连会话。
+func GetIPv6AddrWithToken(stream net.Conn, service *models.NewService, tokenStr string) error {
 	defer stream.Close()
 	//从service读取访问者监听ipv6端口号，这里将ipv6地址+port通过chan发送到任务创建连接并处理请求
 	var remoteIpv6ServerConfig models2.Ipv6ClientHandleTask
@@ -35,6 +42,7 @@ func GetIPv6Addr(stream net.Conn, service *models.NewService) error {
 		_ = msg.WriteMsg(stream, &models.JsonResponse{Code: 1, Msg: "Failed", Result: "p2p auth required"})
 		return errors.New("p2p auth required")
 	}
+	remoteIpv6ServerConfig.Token = tokenStr
 
 	gwToken := ""
 	if remoteIpv6ServerConfig.AuthToken != "" {
@@ -86,6 +94,9 @@ var publicIPv6Cache struct {
 
 // publicIPv6 返回本机的公网 IPv6 地址，没有或查不到时为空串。
 func publicIPv6() string {
+	if override, ok := os.LookupEnv("OIH_PUBLIC_IPV6"); ok {
+		return strings.TrimSpace(override)
+	}
 	publicIPv6Cache.mu.Lock()
 	defer publicIPv6Cache.mu.Unlock()
 	if !publicIPv6Cache.fetched.IsZero() && time.Since(publicIPv6Cache.fetched) < publicIPv6TTL {

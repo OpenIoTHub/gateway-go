@@ -5,4 +5,5 @@ type Ipv6ClientHandleTask struct {
 	Ipv6AddrIp   string `json:"Ipv6AddrIp"`
 	Ipv6AddrPort int    `json:"Ipv6AddrPort"`
 	AuthToken    string `json:"AuthToken,omitempty"`
+	Token        string `json:"-"`
 }

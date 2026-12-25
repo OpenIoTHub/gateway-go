@@ -2,11 +2,14 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 
 	"github.com/OpenIoTHub/gateway-go/v2/config"
 	"github.com/OpenIoTHub/gateway-go/v2/services"
@@ -40,21 +43,43 @@ type LoginManager struct {
 	pb.UnimplementedGatewayLoginManagerServer
 }
 
+var (
+	grpcMu     sync.Mutex
+	grpcServer *grpc.Server
+)
+
 func startGRPC() {
+	port := grpcPort()
+	if port <= 0 {
+		return
+	}
 	s := grpc.NewServer()
 	pb.RegisterGatewayLoginManagerServer(s, &LoginManager{})
 
-	port := grpcPort()
 	lis, err := net.Listen("tcp", fmt.Sprintf("%s:%d", config.GRpcAddr, port))
 	if err != nil {
 		log.Printf("gRPC 监听失败: %v", err)
 		return
 	}
-	log.Printf("Grpc 监听端口: %d\n", port)
+	grpcMu.Lock()
+	grpcServer = s
+	grpcMu.Unlock()
+	actualPort := lis.Addr().(*net.TCPAddr).Port
+	log.Printf("Grpc 监听端口: %d\n", actualPort)
 	reflection.Register(s)
-	go registerGatewayMDNS(port)
+	go registerGatewayMDNS(actualPort)
 	if err := s.Serve(lis); err != nil {
 		log.Printf("gRPC 服务失败: %v", err)
+	}
+}
+
+func stopGRPC() {
+	grpcMu.Lock()
+	s := grpcServer
+	grpcServer = nil
+	grpcMu.Unlock()
+	if s != nil {
+		s.Stop()
 	}
 }
 
@@ -74,8 +99,12 @@ func (lm *LoginManager) LoginServerByToken(ctx context.Context, in *pb.Token) (*
 			LoginStatus: services.GatewayManager.Loged(),
 		}, nil
 	}
-	tokenModel, err := models.DecodeUnverifiedToken(in.Value)
-	if err != nil {
+	rawToken := strings.TrimSpace(in.Value)
+	tokenModel, err := models.DecodeUnverifiedToken(rawToken)
+	if err != nil || strings.TrimSpace(tokenModel.RunId) == "" || strings.TrimSpace(tokenModel.Host) == "" {
+		if err == nil {
+			err = errors.New("token 缺少 RunId 或 Host")
+		}
 		log.Println(err.Error())
 		return &pb.LoginResponse{
 			Code:        1,
@@ -83,14 +112,14 @@ func (lm *LoginManager) LoginServerByToken(ctx context.Context, in *pb.Token) (*
 			LoginStatus: services.GatewayManager.Loged(),
 		}, err
 	}
-	if err := services.GatewayManager.AddServer(in.Value); err != nil {
+	if err := services.GatewayManager.AddServer(rawToken); err != nil {
 		return &pb.LoginResponse{
 			Code:        1,
 			Message:     err.Error(),
 			LoginStatus: services.GatewayManager.Loged(),
 		}, nil
 	}
-	if err := config.SetToken(tokenModel.RunId, in.Value); err != nil {
+	if err := config.SetToken(tokenModel.RunId, rawToken); err != nil {
 		log.Printf("保存配置文件失败: %v", err)
 	}
 	return &pb.LoginResponse{

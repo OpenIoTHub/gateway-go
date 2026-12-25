@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/OpenIoTHub/gateway-go/v2/capability"
 	"github.com/OpenIoTHub/utils/v2/models"
 	"github.com/OpenIoTHub/utils/v2/msg"
 	nettool "github.com/OpenIoTHub/utils/v2/net"
@@ -300,6 +302,9 @@ func handleDirectUPnPTCP(stream net.Conn, req *DirectP2PRequest, gwToken, tokenS
 // --- Mode 3: ipv6_udp ---
 
 func handleDirectIPv6UDP(stream net.Conn, req *DirectP2PRequest, gwToken, tokenStr string) error {
+	if !capability.Enabled(capability.IPv6) {
+		return writeDirectP2PError(stream, "ipv6 capability disabled")
+	}
 	v6Addrs := localGlobalIPv6AddrsFn()
 	if len(v6Addrs) == 0 {
 		return writeDirectP2PError(stream, "no global IPv6 address")
@@ -524,6 +529,9 @@ func probeDualPortUDP(conn *net.UDPConn, host string, apiPort int) (extAddr *net
 	ext2, err := probeSinglePortUDP(conn, host, apiPort+2, udpProbePort2Timeout)
 	if err != nil {
 		return ext1, "unknown", 0, nil
+	}
+	if !ext2.IP.Equal(ext1.IP) {
+		return ext1, "sym_random", 0, nil
 	}
 	if ext2.Port == ext1.Port {
 		return ext1, "cone", 0, nil
@@ -1076,6 +1084,13 @@ func localNonLoopbackIPv4Addrs() []string {
 }
 
 func localGlobalUnicastIPv6Addrs() []string {
+	if override, ok := os.LookupEnv("OIH_PUBLIC_IPV6"); ok {
+		ip := net.ParseIP(strings.TrimSpace(override))
+		if ip == nil || ip.To4() != nil {
+			return nil
+		}
+		return []string{ip.String()}
+	}
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil

@@ -6,6 +6,7 @@ import (
 	"log"
 	"sync"
 
+	"github.com/OpenIoTHub/gateway-go/v2/services"
 	"github.com/OpenIoTHub/gateway-go/v2/tasks"
 )
 
@@ -32,4 +33,13 @@ func start() {
 	tasks.RunTasks()
 	go startHTTP()
 	startGRPC()
+}
+
+// Shutdown 有序关闭网关：先发 mDNS goodbye，再关监听并向全部会话发送 yamux GoAway。
+func Shutdown() {
+	stopMDNS()
+	stopGRPC()
+	stopHTTP()
+	tasks.StopTasks()
+	services.GatewayManager.Shutdown()
 }

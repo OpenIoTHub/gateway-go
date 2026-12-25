@@ -56,7 +56,7 @@ func GetSystemStatus(stream net.Conn, service *models.NewService) error {
 
 	// 获取CPU信息
 	cpuInfo, _ := cpu.Info()
-	var cpuMapArr []map[string]interface{}
+	cpuMapArr := make([]map[string]interface{}, 0, len(cpuInfo))
 	for _, c := range cpuInfo {
 		cpuMap := make(map[string]interface{})
 		cpuMap["cpu"] = c.CPU + 1         //第几个CPU 从0开始的
@@ -68,7 +68,7 @@ func GetSystemStatus(stream net.Conn, service *models.NewService) error {
 
 	// 获取IO信息
 	ioInfo, _ := sysnet.IOCounters(false)
-	var ioMapArr []map[string]interface{}
+	ioMapArr := make([]map[string]interface{}, 0, len(ioInfo))
 	for _, i := range ioInfo {
 		ioMap := make(map[string]interface{})
 		ioMap["ioName"] = i.Name             //网口名
@@ -82,7 +82,7 @@ func GetSystemStatus(stream net.Conn, service *models.NewService) error {
 
 	// 获取磁盘信息
 	partitions, _ := disk.Partitions(false)
-	var diskMapArr []map[string]interface{}
+	diskMapArr := make([]map[string]interface{}, 0, len(partitions))
 	for _, partition := range partitions {
 		diskMap := make(map[string]interface{})
 		usage, _ := disk.Usage(partition.Mountpoint)

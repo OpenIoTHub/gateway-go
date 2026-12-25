@@ -3,9 +3,12 @@ package services
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/OpenIoTHub/gateway-go/v2/config"
@@ -14,19 +17,52 @@ import (
 	"github.com/OpenIoTHub/utils/v2/models"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 const (
 	ioTManagerAddr     = "api.iot-manager.iothub.cloud:50051"
+	ioTManagerAddrEnv  = "OIH_IOT_MANAGER_ADDR"
 	ioTManagerTimeout  = 20 * time.Second
 	qrCodeURLParamId   = "id"
 	qrCodeURLParamHost = "host"
 )
 
+func resolveManagerAddr() (target string, useTLS bool, disabled bool) {
+	raw := strings.TrimSpace(os.Getenv(ioTManagerAddrEnv))
+	if raw == "" {
+		return ioTManagerAddr, true, false
+	}
+	if strings.EqualFold(raw, "off") {
+		return "", false, true
+	}
+	if strings.HasPrefix(raw, "http://") {
+		return strings.TrimPrefix(raw, "http://"), false, false
+	}
+	if strings.HasPrefix(raw, "https://") {
+		return strings.TrimPrefix(raw, "https://"), true, false
+	}
+	return raw, strings.HasSuffix(raw, ":50051") || strings.HasSuffix(raw, ":443"), false
+}
+
 // AutoLoginAndDisplayQRCode 通过远程 API 自动创建 JWT 并登录，同时展示二维码供用户扫码绑定
 func AutoLoginAndDisplayQRCode() error {
-	conn, err := grpc.NewClient(ioTManagerAddr, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{})))
+	addr, useTLS, disabled := resolveManagerAddr()
+	if disabled {
+		return errors.New("iot manager disabled via OIH_IOT_MANAGER_ADDR=off")
+	}
+	var dialOpt grpc.DialOption
+	if useTLS {
+		tlsCfg := config.TLSClientConfig()
+		if tlsCfg == nil {
+			tlsCfg = &tls.Config{}
+		}
+		dialOpt = grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg))
+	} else {
+		dialOpt = grpc.WithTransportCredentials(insecure.NewCredentials())
+	}
+	conn, err := grpc.NewClient(addr, dialOpt)
 	if err != nil {
 		return fmt.Errorf("grpc.NewClient: %w", err)
 	}

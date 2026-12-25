@@ -153,6 +153,9 @@ func FilesShare() (root string, readOnly bool) {
 
 // RequireP2PAuth 报告是否要求旧版 P2P / IPv6 直连必须携带 DirectAuth 凭证（默认 false）。
 func RequireP2PAuth() bool {
+	if runtimeRequireP2PAuth.Load() {
+		return true
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	return ConfigMode.RequireP2PAuth

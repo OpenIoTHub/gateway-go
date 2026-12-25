@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log"
 	"net"
+	neturl "net/url"
 	"strings"
+	"time"
 
 	"github.com/OpenIoTHub/gateway-go/v2/accesslog"
 	"github.com/OpenIoTHub/gateway-go/v2/capability"
@@ -19,9 +21,17 @@ import (
 	"github.com/libp2p/go-yamux"
 )
 
+const (
+	firstMessageTimeout = 60 * time.Second
+	pongCloseTimeout    = 10 * time.Second
+)
+
 // OnDeleteGatewayJwt 在访问端发来 DeleteGatewayJwt 时调用，参数是该流所属 token 的 RunId。
 // 由 services 包在初始化时设置（本包不能反过来依赖它）。
 var OnDeleteGatewayJwt func(runId string) error
+
+// OnTrackSession 记录子会话 / P2P / DirectP2P / IPv6 yamux 会话，供删除服务器或优雅退出时一并回收。
+var OnTrackSession func(runId string, session *yamux.Session) func()
 
 func init() {
 	service.OnDirectSession = HandleSession
@@ -36,7 +46,9 @@ func HandleStream(stream net.Conn, tokenStr string) {
 			stream.Close()
 		}
 	}()
+	_ = stream.SetReadDeadline(time.Now().Add(firstMessageTimeout))
 	rawMsg, err := msg.ReadMsg(stream)
+	_ = stream.SetReadDeadline(time.Time{})
 	if err != nil {
 		log.Printf("从stream读取数据错误: %v", err)
 		stream.Close()
@@ -67,10 +79,10 @@ func HandleStream(stream net.Conn, tokenStr string) {
 		log.Printf("处理串口连接")
 		joinErr = connect.JoinSerialPort(stream, m)
 	case *models.ConnectWs:
-		log.Printf("处理WebSocket连接: %s", m.TargetUrl)
+		log.Printf("处理WebSocket连接: %s", accesslog.URL(m.TargetUrl))
 		joinErr = connect.JoinWs(stream, m.TargetUrl, m.Protocol, m.Origin)
 	case *models.ConnectWss:
-		log.Printf("处理WebSocket Secure连接: %s", m.TargetUrl)
+		log.Printf("处理WebSocket Secure连接: %s", accesslog.URL(m.TargetUrl))
 		joinErr = connect.JoinWss(stream, m.TargetUrl, m.Protocol, m.Origin)
 	case *models.ConnectSSH:
 		log.Printf("处理SSH连接: %s:%d", m.TargetIP, m.TargetPort)
@@ -98,11 +110,16 @@ func HandleStream(stream net.Conn, tokenStr string) {
 		go newWorkConn(tokenStr)
 
 	case *models.Ping:
-		// 不在这里关流：发起方读到 Pong 后自己关（协议约定），先关可能让对方读不到 Pong
 		if err := msg.WriteMsg(stream, &models.Pong{}); err != nil {
 			log.Printf("发送Pong失败: %v", err)
 			stream.Close()
+			return
 		}
+		// 等发起方读完 Pong 并关闭（上限 10s），最后由本端补发 FIN 释放 yamux 流表条目。
+		_ = stream.SetReadDeadline(time.Now().Add(pongCloseTimeout))
+		var one [1]byte
+		_, _ = stream.Read(one[:])
+		stream.Close()
 
 	case *models.ReqNewP2PCtrlAsServer:
 		log.Printf("作为listener方式从洞中获取kcp连接")
@@ -217,9 +234,29 @@ func accessError(m interface{}, target string, err error) string {
 	text := orFailed(err.Error())
 	switch m := m.(type) {
 	case *models.ConnectWs:
-		text = strings.ReplaceAll(text, m.TargetUrl, target)
+		text = sanitizeWsError(text, m.TargetUrl, target)
 	case *models.ConnectWss:
-		text = strings.ReplaceAll(text, m.TargetUrl, target)
+		text = sanitizeWsError(text, m.TargetUrl, target)
+	}
+	return text
+}
+
+func sanitizeWsError(text, rawURL, cleanTarget string) string {
+	if rawURL != "" {
+		text = strings.ReplaceAll(text, rawURL, cleanTarget)
+	}
+	if u, err := neturl.Parse(rawURL); err == nil {
+		if ui := u.User.String(); ui != "" && strings.Contains(text, ui) {
+			return "connection failed"
+		}
+		if u.RawQuery != "" && strings.Contains(text, u.RawQuery) {
+			return "connection failed"
+		}
+		if u.Fragment != "" && strings.Contains(text, u.Fragment) {
+			return "connection failed"
+		}
+	} else if strings.ContainsAny(rawURL, "@?#") {
+		return "connection failed"
 	}
 	return text
 }
@@ -292,10 +329,22 @@ func HandleSession(session *yamux.Session, tokenStr string) {
 	if session == nil {
 		return
 	}
+	var untrack func()
+	if OnTrackSession != nil {
+		runId := ""
+		if tokenModel, err := decodeToken(tokenStr); err == nil && tokenModel != nil {
+			runId = tokenModel.RunId
+		}
+		untrack = OnTrackSession(runId, session)
+	}
 	defer func() {
+		if untrack != nil {
+			untrack()
+		}
 		if err := recover(); err != nil {
 			log.Printf("panic HandleSession: %+v", err)
 		}
+		_ = session.GoAway()
 		if err := session.Close(); err != nil {
 			log.Printf("关闭session失败: %v", err)
 		}

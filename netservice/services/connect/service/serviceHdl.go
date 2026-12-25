@@ -51,6 +51,9 @@ func ServiceHdlWithToken(stream net.Conn, service *models.NewService, tokenStr s
 	if service.Type == "DirectP2P" {
 		return DirectP2PWithToken(stream, service, tokenStr)
 	}
+	if service.Type == "GetIPv6Addr" {
+		return GetIPv6AddrWithToken(stream, service, tokenStr)
+	}
 	return svc.handler(stream, service)
 }
 
